@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 
+import numpy as np
 import optuna
 import torch
 
@@ -15,8 +16,12 @@ from NN_train import ml_fom, ml_samples, settings
 # =============================================================================
 
 # ML_selection/settings.py and ML_common/ml_samples.py are the single source of truth for cases,
-# features and cuts; ML_common/ml_fom.py for the split, the figures of merit, and the
+# features and cuts; ML_common/ml_fom.py for the folds, the figures of merit, and the
 # overtraining test. Training data come from the skims of ML_selection/scripts/make_skims.py.
+# A trial trains model 0 of the folds (test fold 0, unused here; validation fold 1), with the mass penalty
+# lambda (settings.DISCO_LAMBDAS) on the DATA of its training folds in sculpting_range. It is rejected when it overtrains or
+# sculpts the mass: R_gap (ml_fom.sculpting at its validation working point, on the DATA of fold 1) more than
+# settings.SCULPT_SIGMA sigma or settings.SCULPT_MAX_DEVIATION from 1.
 DEFAULT_N_TRIALS = 30
 DEFAULT_RANDOM_STATE = 42
 DEFAULT_MAX_EPOCHS = 100
@@ -26,10 +31,7 @@ OUTPUT_MODEL = "nn_X3872_vs_sideband.pt"
 DEFAULT_SUMMARY_SUBDIR = "optuna_summaries"
 
 # Learning-rate schedule settings kept fixed during the scan.
-FIXED_NN_PARAMS = {
-    "lr_factor": 0.5,
-    "lr_patience": 4,
-}
+FIXED_NN_PARAMS = {"lr_factor": 0.5, "lr_patience": 4}
 
 
 # =============================================================================
@@ -39,20 +41,24 @@ FIXED_NN_PARAMS = {
 def suggest_params(trial):
     return {
         "activation": trial.suggest_categorical("activation", ["relu", "silu", "elu", "tanh"]),
-        "batch_size": trial.suggest_categorical("batch_size", [256, 512, 1024, 2048, 4096]),
+        "batch_size": trial.suggest_categorical("batch_size", [512, 1024, 2048, 4096]),
         "dropout": trial.suggest_float("dropout", 0.0, 0.4),
         "hidden_layers": trial.suggest_int("hidden_layers", 1, 8),
         "hidden_units": trial.suggest_categorical("hidden_units", [16, 32, 64, 128, 256]),
         "learning_rate": trial.suggest_float("learning_rate", 1e-4, 3e-2, log=True),
         "weight_decay": trial.suggest_float("weight_decay", 1e-6, 1e-2, log=True),
+        "disco_lambda": trial.suggest_categorical("disco_lambda", list(settings.DISCO_LAMBDAS)),
         **FIXED_NN_PARAMS,
     }
 
 
 def build_objective(data, features, fom, max_epochs, early_stopping, seed, c):
-    train, validation, window_bkg = data["train"], data["validation"], data["window_background"]
+    train, validation, _ = ml_fom.fold_splits(data["candidates"], 0)
+    window_bkg, dat = data["window_background"], data["data"]
     x_train, y_train, w_train = train["x"], train["y"], train["w"]
     x_val, y_val, w_val = validation["x"], validation["y"], validation["w"]
+    training_folds = (dat["fold"] > 1) & (dat["bmass"] > c["sculpting_range"][0]) & (dat["bmass"] < c["sculpting_range"][1])
+    penalty = (dat["x"][training_folds], dat["bmass"][training_folds], dat["weight"][training_folds])
 
     def objective(trial):
         params = suggest_params(trial)
@@ -64,7 +70,7 @@ def build_objective(data, features, fom, max_epochs, early_stopping, seed, c):
                 raise optuna.TrialPruned()
 
         model, history, best_epoch = train_cfg.train_network(
-            x_train, y_train, w_train, x_val, y_val, w_val,
+            x_train, y_train, w_train, x_val, y_val, w_val, penalty,
             params=params,
             max_epochs=max_epochs,
             early_stopping=early_stopping,
@@ -75,17 +81,24 @@ def build_objective(data, features, fom, max_epochs, early_stopping, seed, c):
         )
 
         result = ml_fom.evaluate(
-            (y_train, train_cfg.predict_scores(model, x_train), w_train, train["bmass"]),
-            (y_val, train_cfg.predict_scores(model, x_val), w_val, validation["bmass"]),
+            {**train, "score": train_cfg.predict_scores(model, x_train), "model": np.zeros(len(y_train))},
+            {**validation, "score": train_cfg.predict_scores(model, x_val), "model": np.zeros(len(y_val))},
             window_bkg,
             c,
         )
-        for name, value in result.items():
+        validation_fold = dat["fold"] == 1
+        sculpting = ml_fom.sculpting(dat["bmass"][validation_fold], train_cfg.predict_scores(model, dat["x"][validation_fold]),
+                                     {"working_point": result["punzi_threshold"]}, c)["working_point"]
+        result["sculpting_pull"] = (sculpting["R_gap"] - 1.0) / sculpting["R_gap_error"]
+        result["sculpting_passed"] = bool(abs(result["sculpting_pull"]) <= settings.SCULPT_SIGMA
+                                          and abs(sculpting["R_gap"] - 1.0) <= settings.SCULPT_MAX_DEVIATION)
+        for name, value in {**result, "R_gap": sculpting["R_gap"], "R_gap_error": sculpting["R_gap_error"]}.items():
             trial.set_user_attr(name, value)
         trial.set_user_attr("best_epoch", int(best_epoch))
         trial.set_user_attr("epochs_run", int(len(history["epoch"])))
-        # Overtraining is a pass/fail requirement: a failed trial never becomes the best one.
-        if not result["passed"]:
+        trial.set_user_attr("disco", history["disco"][best_epoch - 1])
+        # Overtraining and sculpting are pass/fail requirements: a failed trial never becomes the best one.
+        if not (result["passed"] and result["sculpting_passed"]):
             raise optuna.TrialPruned()
         return result[fom]
 
@@ -101,7 +114,8 @@ def build_summary(study, args, features, pre_cut, c):
     completed = [t for t in study.trials if t.state == optuna.trial.TrialState.COMPLETE]
     best_trial = study.best_trial if completed else None
     n_rejected = len([t for t in study.trials if t.user_attrs.get("passed") is False])
-    n_pruned = len([t for t in study.trials if t.state == optuna.trial.TrialState.PRUNED]) - n_rejected
+    n_sculpting = len([t for t in study.trials if t.user_attrs.get("passed") is True and t.user_attrs.get("sculpting_passed") is False])
+    n_pruned = len([t for t in study.trials if t.state == optuna.trial.TrialState.PRUNED]) - n_rejected - n_sculpting
     n_failed = len([t for t in study.trials if t.state == optuna.trial.TrialState.FAIL])
     return {
         "sample": args.case,
@@ -119,10 +133,12 @@ def build_summary(study, args, features, pre_cut, c):
         "trials": [{"number": t.number, "state": t.state.name, "value": t.value, "params": t.params,
                     "user_attrs": t.user_attrs} for t in study.trials],
         "n_rejected_overtraining": n_rejected,
+        "n_rejected_sculpting": n_sculpting,
         "n_pruned": n_pruned,
         "n_failed": n_failed,
         "config": {
             "case": args.case,
+            "pt_range": c["pt_range"],
             "files": c["files"],
             "output_dir": f"nn_outputs/{c['tree']}/{c['year']}_{args.fom}",
             "trees": {key: part["tree"] for key, part in c["inputs"].items()},
@@ -163,8 +179,7 @@ def save_summary(summary, c, summary_path=None):
 def parse_args():
     parser = argparse.ArgumentParser(description="Tune NN_train.py hyperparameters with Optuna.")
     parser.add_argument("--case", choices=ml_samples.CASES, required=True, help="<tree>/<year>, e.g. ntKp/PbPb23.")
-    parser.add_argument("--fom", choices=ml_fom.FOMS, required=True,
-                        help="Validation figure of merit to maximize.")
+    parser.add_argument("--fom", choices=ml_fom.FOMS, required=True, help="Validation figure of merit to maximize.")
     parser.add_argument("--trials", type=int, default=DEFAULT_N_TRIALS)
     parser.add_argument("--max-signal", type=int, default=settings.MAX_SIGNAL)
     parser.add_argument("--max-background", type=int, default=settings.MAX_BACKGROUND)
@@ -178,12 +193,10 @@ def parse_args():
     )
     parser.add_argument("--seed", type=int, default=DEFAULT_RANDOM_STATE)
     parser.add_argument("--features", help="Comma-separated inputs (default: the production features of the tree).")
+    parser.add_argument("--pt-range", nargs=2, type=float, metavar=("LOW", "HIGH"),
+                        help="The model of one pT bin: only the candidates with LOW <= Bpt < HIGH.")
     parser.add_argument("--summary-path", help="Write the summary JSON here instead of the run output folder.")
-    parser.add_argument(
-        "--scan-tag",
-        default="",
-        help="Optional tag inserted into the summary JSON filename.",
-    )
+    parser.add_argument("--scan-tag", default="", help="Optional tag inserted into the summary JSON filename.")
     parser.add_argument(
         "--summary-subdir",
         default=DEFAULT_SUMMARY_SUBDIR,
@@ -199,7 +212,7 @@ def main():
         optuna.logging.set_verbosity(optuna.logging.WARNING)
     torch.set_num_threads(DEFAULT_NTHREAD)
 
-    c = ml_samples.case(args.case)
+    c = ml_samples.case(args.case, pt_range=args.pt_range)
     features = args.features.split(",") if args.features else c["features"]
     data = ml_samples.load_training_data(c, features, args.max_signal, args.max_background, DEFAULT_RANDOM_STATE)
     print("Pre-cut of the skims:", data["pre_cut"])
@@ -224,14 +237,17 @@ def main():
     summary = build_summary(study, args, features, data["pre_cut"], c)
     save_summary(summary, c, args.summary_path)
     if summary["best_trial"] is None:
-        print("No trial passed the overtraining test:", summary["n_rejected_overtraining"], "of", summary["n_trials"], "rejected")
+        print("No trial passed: rejected by the overtraining test", summary["n_rejected_overtraining"], "and by the sculpting test",
+              summary["n_rejected_sculpting"], "of", summary["n_trials"])
         return
     best = study.best_trial.user_attrs
     print(f"Best validation {args.fom}:", study.best_value)
     print("Best parameters:", study.best_trial.params)
     print("Best validation AUC:", best["auc"], "train-validation AUC gap:", best["auc_gap"])
     print("Best KS p-values: signal", best["ks_signal_pvalue"], "background", best["ks_background_pvalue"])
+    print("Best R_gap:", best["R_gap"], "+-", best["R_gap_error"], "with lambda", study.best_trial.params["disco_lambda"])
     print("Trials rejected by the overtraining test:", summary["n_rejected_overtraining"], "of", summary["n_trials"])
+    print("Trials rejected by the sculpting test:", summary["n_rejected_sculpting"], "of", summary["n_trials"])
     print("Pruned trials:", summary["n_pruned"], "of", summary["n_trials"])
     print("Failed trials:", summary["n_failed"], "of", summary["n_trials"])
 

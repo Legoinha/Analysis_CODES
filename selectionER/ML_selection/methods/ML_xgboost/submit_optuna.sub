@@ -13,7 +13,7 @@ initialdir = /eos/user/h/hmarques/Analysis_CODES/selectionER/ML_selection/method
 executable = run_optuna_batch.sh
 arguments = XGB_optuna.py --case $(tree)/$(year) --fom $(fom) --trials $(trials) --n-rounds $(n_rounds) --early-stopping $(early_stopping) --summary-subdir $(summary_subdir) --scan-tag $(ClusterId) --seed $(ProcId)
 
-transfer_input_files = XGB_optuna.py, XGB_train.py, ../ML_common/ml_fom.py, ../ML_common/ml_samples.py, ../ML_common/ml_decorrelation.py, ../ML_common/ml_plots.py, ../../settings.py
+transfer_input_files = XGB_optuna.py, XGB_train.py, ../ML_common/ml_fom.py, ../ML_common/ml_samples.py, ../ML_common/ml_plots.py, ../../settings.py
 transfer_output_files = $(sample_output_dir)/$(summary_subdir)/optuna_summary_$(tree)_$(year)_$(fom)_$(ClusterId)_seed$(ProcId).json
 
 output = condor_logs/optuna_$(tree)_$(year)_$(fom)_$(ClusterId)_$(ProcId).out

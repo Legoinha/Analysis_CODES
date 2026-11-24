@@ -18,8 +18,12 @@
 // Efficiency variations are paired by their stored case name and propagated
 // through the ratio before the leading variation is selected.
 //
+// The Acc x Eff method source quotes one case of METHODS_comparison, kQuotedAccEffMethod (aux.h). ACCEFF: the Acc x Eff
+// maps, "inclusive" (nominal) or "binned" (AccEffInput, aux.h; outputs in output_ntmix/binnedAccEff/).
+//
 // root -b -q 'ntmix_UNCpropagator.C("ppRef","Bpt")'
 // root -b -q 'ntmix_UNCpropagator.C("ppRef","nChargedTracks")'
+// root -b -q 'ntmix_UNCpropagator.C("ppRef","nChargedTracks","binned")'
 // root -b -q 'ntmix_UNCpropagator.C("PbPb23","Bpt")'
 
 static TH1D* LoadUncHist(TString path, TString histName, TString cloneName)
@@ -48,13 +52,11 @@ struct RatioSourceUncertainty {
     std::vector<TString> cases;
 };
 
-static EffVariationSet LoadEffVariationSet(TString treename, TString system,
-                                           TString var, TString comparisonTag)
+static EffVariationSet LoadEffVariationSet(TString treename, TString system, TString var, TString comparisonTag,
+                                           const AccEffInput& accEff)
 {
-    const TString path = Form(
-        "../effER/output/%s/%s/ROOTs/%s_%s_%s_%s.root",
-        treename.Data(), system.Data(), comparisonTag.Data(),
-        treename.Data(), system.Data(), var.Data());
+    const TString path = Form("%s/%s/%s/ROOTs/%s_%s_%s_%s.root", accEff.effDir.Data(), treename.Data(), system.Data(),
+                              comparisonTag.Data(), treename.Data(), system.Data(), var.Data());
     TFile input(path, "READ");
 
     TNamed* storedReference = nullptr;
@@ -80,79 +82,61 @@ static EffVariationSet LoadEffVariationSet(TString treename, TString system,
     return result;
 }
 
-static void DeleteEffVariationSet(EffVariationSet& variations)
-{
-    for (auto& item : variations.correctedYields) delete item.second;
-}
-
 static RatioSourceUncertainty BuildPairedRatioUncertainty(
     TString system, TString var, TString comparisonTag, TString sourceName,
-    TString sourceTitle, TH1D* nominalRatio)
+    TString sourceTitle, TH1D* nominalRatio, const AccEffInput& accEff)
 {
-    EffVariationSet x = LoadEffVariationSet(
-        "ntmix_X3872", system, var, comparisonTag);
-    EffVariationSet psi = LoadEffVariationSet(
-        "ntmix_PSI2S", system, var, comparisonTag);
+    EffVariationSet x = LoadEffVariationSet("ntmix_X3872", system, var, comparisonTag, accEff);
+    EffVariationSet psi = LoadEffVariationSet("ntmix_PSI2S", system, var, comparisonTag, accEff);
 
     RatioSourceUncertainty result;
     result.referenceCase = x.referenceCase;
     result.cases = x.cases;
-    result.leading = static_cast<TH1D*>(nominalRatio->Clone(
-        Form("h%sUncPercent", sourceName.Data())));
+    result.leading = static_cast<TH1D*>(nominalRatio->Clone(Form("h%sUncPercent", sourceName.Data())));
     result.leading->SetDirectory(nullptr);
     result.leading->Reset("ICES");
-    result.leading->SetTitle(Form(";%s;%s uncertainty (%%)",
-                                  RatioAxisTitle(var).Data(), sourceTitle.Data()));
+    result.leading->SetTitle(Form(";%s;%s uncertainty (%%)", RatioAxisTitle(var).Data(), sourceTitle.Data()));
 
+    // the varied cases: every case of the comparison but its reference; the method source quotes one, kQuotedAccEffMethod
+    std::vector<TString> varied;
     for (const TString& caseName : x.cases) {
-        if (caseName == x.referenceCase) continue;
+        if (caseName != x.referenceCase) varied.push_back(caseName);
+    }
+    if (comparisonTag == "METHODS_comparison") varied = {kQuotedAccEffMethod + accEff.caseSuffix};
+    for (const TString& caseName : varied) {
 
         TH1D* variedRatio = static_cast<TH1D*>(
-            x.correctedYields.at(caseName.Data())->Clone(Form(
-                "h%sRatio_%s", sourceName.Data(), caseName.Data())));
+            x.correctedYields.at(caseName.Data())->Clone(Form("h%sRatio_%s", sourceName.Data(), caseName.Data())));
         variedRatio->SetDirectory(nullptr);
-        variedRatio->SetTitle(Form(";%s;X(3872) / #psi(2S)",
-                                   RatioAxisTitle(var).Data()));
+        variedRatio->SetTitle(Form(";%s;X(3872) / #psi(2S)", RatioAxisTitle(var).Data()));
         variedRatio->Divide(psi.correctedYields.at(caseName.Data()));
 
         TH1D* deviation = static_cast<TH1D*>(nominalRatio->Clone(Form(
             "h%sDeviationPercent_%s", sourceName.Data(), caseName.Data())));
         deviation->SetDirectory(nullptr);
         deviation->Reset("ICES");
-        deviation->SetTitle(Form(";%s;|R_{var}/R_{nom}-1| (%%)",
-                                 RatioAxisTitle(var).Data()));
+        deviation->SetTitle(Form(";%s;|R_{var}/R_{nom}-1| (%%)", RatioAxisTitle(var).Data()));
 
         for (int bin = 1; bin <= nominalRatio->GetNbinsX(); ++bin) {
             const double nominal = nominalRatio->GetBinContent(bin);
             const double varied = variedRatio->GetBinContent(bin);
             const double shift = std::abs(varied / nominal - 1.0) * 100.0;
             deviation->SetBinContent(bin, shift);
-            result.leading->SetBinContent(
-                bin, std::max(result.leading->GetBinContent(bin), shift));
+            result.leading->SetBinContent(bin, std::max(result.leading->GetBinContent(bin), shift));
         }
         result.variedRatios.push_back(variedRatio);
         result.deviations.push_back(deviation);
     }
 
-    DeleteEffVariationSet(x);
-    DeleteEffVariationSet(psi);
+    for (auto& item : x.correctedYields) delete item.second;
+    for (auto& item : psi.correctedYields) delete item.second;
     return result;
 }
 
-static void DeleteRatioSourceUncertainty(RatioSourceUncertainty& source)
-{
-    delete source.leading;
-    for (TH1D* h : source.variedRatios) delete h;
-    for (TH1D* h : source.deviations) delete h;
-}
-
-void ntmix_UNCpropagator(
-    TString SYSTEM = "ppRef",
-    TString VAR = "Bpt"
-) {
+void ntmix_UNCpropagator(TString SYSTEM = "ppRef", TString VAR = "Bpt", TString ACCEFF = "inclusive") {
     if (VAR == "nMult") VAR = "nChargedTracks";
-    gSystem->mkdir("output_ntmix", true);
-    gSystem->mkdir("output_ntmix/systematicFILES", true);
+    const AccEffInput accEff = GetAccEffInput(VAR, ACCEFF);
+    gSystem->mkdir(accEff.outputDir + "/systematicFILES", true);
     gStyle->SetOptStat(0);
 
     TH1D* hFitX = LoadUncHist(Form(
@@ -164,26 +148,24 @@ void ntmix_UNCpropagator(
         SYSTEM.Data(), SYSTEM.Data(), VAR.Data()),
         "hLeadingTotalUncPercent", "hFitModelPSI2SUncPercent");
 
-    TH1D* hNominalRatio = BuildNominalRatio(SYSTEM, VAR);
+    TH1D* hNominalRatio = BuildNominalRatio(SYSTEM, VAR, accEff);
     hNominalRatio->SetName("hNominalRatio");
 
     RatioSourceUncertainty dataMC = BuildPairedRatioUncertainty(
         SYSTEM, VAR, "DATA_MC_AGREEMENT_reweight_comparison",
-        "DataMC", "Data-MC discrepancy", hNominalRatio);
+        "DataMC", "Data-MC discrepancy", hNominalRatio, accEff);
     RatioSourceUncertainty method = BuildPairedRatioUncertainty(
         SYSTEM, VAR, "METHODS_comparison",
-        "AccEffMethod", "Acc#timesEff method", hNominalRatio);
+        "AccEffMethod", "#alpha#times#varepsilon method", hNominalRatio, accEff);
 
     TH1D* hFitRatio = static_cast<TH1D*>(hFitX->Clone("hFitModelUncPercent"));
     hFitRatio->SetDirectory(nullptr);
     hFitRatio->Reset("ICES");
-    hFitRatio->SetTitle(Form(";%s;Fit-model uncertainty in ratio (%%)",
-                             RatioAxisTitle(VAR).Data()));
+    hFitRatio->SetTitle(Form(";%s;Fit-model uncertainty in ratio (%%)", RatioAxisTitle(VAR).Data()));
 
     TH1D* hTotal = static_cast<TH1D*>(hFitRatio->Clone("hTotalUncPercent"));
     hTotal->SetDirectory(nullptr);
-    hTotal->SetTitle(Form(";%s;Total systematic uncertainty (%%)",
-                          RatioAxisTitle(VAR).Data()));
+    hTotal->SetTitle(Form(";%s;Total systematic uncertainty (%%)", RatioAxisTitle(VAR).Data()));
 
     std::vector<std::vector<double>> tableNumbers(hTotal->GetNbinsX());
     for (int bin = 1; bin <= hTotal->GetNbinsX(); ++bin) {
@@ -192,20 +174,15 @@ void ntmix_UNCpropagator(
         const double fitRatio = std::hypot(fitX, fitPsi);
         const double mapRatio = dataMC.leading->GetBinContent(bin);
         const double methodRatio = method.leading->GetBinContent(bin);
-        const double total = std::sqrt(fitRatio * fitRatio
-                                     + mapRatio * mapRatio
-                                     + methodRatio * methodRatio);
+        const double total = std::sqrt(fitRatio * fitRatio + mapRatio * mapRatio + methodRatio * methodRatio);
         hFitRatio->SetBinContent(bin, fitRatio);
         hTotal->SetBinContent(bin, total);
         tableNumbers[bin - 1] = {
             fitX, fitPsi, fitRatio, mapRatio, methodRatio, total};
     }
 
-    const TString stem = Form(
-        "ntmix_ratioUnc_X3872_over_PSI2S_%s_%s",
-        SYSTEM.Data(), VAR.Data());
-    TFile* output = new TFile(Form(
-        "output_ntmix/systematicFILES/%s.root", stem.Data()), "RECREATE");
+    const TString stem = Form("ntmix_ratioUnc_X3872_over_PSI2S_%s_%s", SYSTEM.Data(), VAR.Data());
+    TFile* output = new TFile(Form("%s/systematicFILES/%s.root", accEff.outputDir.Data(), stem.Data()), "RECREATE");
     hNominalRatio->Write();
     hFitX->Write();
     hFitPsi->Write();
@@ -228,6 +205,8 @@ void ntmix_UNCpropagator(
     TNamed("accEffMethodTreatment", "paired corrected-yield ratio variation").Write();
     TNamed("dataMCReferenceCase", dataMC.referenceCase.Data()).Write();
     TNamed("accEffMethodReferenceCase", method.referenceCase.Data()).Write();
+    TNamed("accEffMethodQuotedCase", (kQuotedAccEffMethod + accEff.caseSuffix).Data()).Write();
+    TNamed("accEffMaps", accEff.effDir.Data()).Write();
     for (std::size_t index = 0; index < dataMC.cases.size(); ++index) {
         TNamed(Form("dataMCCase%zu", index), dataMC.cases[index].Data()).Write();
     }
@@ -251,21 +230,23 @@ void ntmix_UNCpropagator(
         "Total"
     };
     latex_tables_document(
-        Form("output_ntmix/systematicFILES/%s_table", stem.Data()),
+        Form("%s/systematicFILES/%s_table", accEff.outputDir.Data(), stem.Data()),
         {static_cast<int>(columnNames.size())},
         {static_cast<int>(rowLabels.size() + 1)},
         {columnNames}, {rowLabels}, {tableNumbers});
 
     std::cout << "[ntmix_UNCpropagator] wrote ratio-level systematics to "
-              << "output_ntmix/systematicFILES/" << stem << ".root"
-              << std::endl;
+              << accEff.outputDir << "/systematicFILES/" << stem << ".root" << std::endl;
 
     delete hFitX;
     delete hFitPsi;
     delete hFitRatio;
     delete hNominalRatio;
     delete hTotal;
-    DeleteRatioSourceUncertainty(dataMC);
-    DeleteRatioSourceUncertainty(method);
+    for (RatioSourceUncertainty* source : {&dataMC, &method}) {
+        delete source->leading;
+        for (TH1D* h : source->variedRatios) delete h;
+        for (TH1D* h : source->deviations) delete h;
+    }
     delete output;
 }

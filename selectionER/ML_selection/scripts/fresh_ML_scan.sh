@@ -76,8 +76,8 @@ ROOT.gErrorIgnoreLevel = ROOT.kFatal
 problems = []
 for name in os.environ["CASES_LIST"].split():
     c = ml_samples.case(name)
-    needed = c["universe"] + ["Bmass"]
-    flat = list(dict.fromkeys(f.removesuffix(ml_samples.LOG_SUFFIX) for f in needed))   # <branch>_log: log10 of the branch
+    needed = c["universe"] + ["Bmass", "Bpt", "EvtNo"]
+    flat = ml_samples.source_branches(needed)   # the flat branches of the derived and _log features
     for key, part in c["inputs"].items():
         f = ROOT.TFile.Open(ml_samples.XROOTD + part["file"])
         tree = f.Get(part["tree"])
@@ -94,19 +94,19 @@ for name in os.environ["CASES_LIST"].split():
             # NN and XGB evaluate the cut with NumPy after turning && and || into & and |;
             # both readings must select the same candidates.
             counts[label] = tree.GetEntries(cut)
-            names = list(dict.fromkeys(["Bmass"] + [n for n in ml_samples.CUT_NAMES.findall(cut) if n != "abs"]))
+            names = list(dict.fromkeys(["Bmass"] + [n for n in ml_samples.CUT_NAMES.findall(cut) if n not in ml_samples.CUT_FUNCTIONS]))
             n_numpy = sum(int(ml_samples.cut_mask(arrays, cut).sum()) for arrays in
                           uproot.iterate(f"{ml_samples.XROOTD}{part['file']}:{part['tree']}", names, step_size="500 MB", library="np"))
             if counts[label] != n_numpy:
                 problems.append("%s %s: %s selects %d entries in ROOT but %d in NumPy" % (name, key, label, counts[label], n_numpy))
         entries, skim_entries = tree.GetEntries(), tree.GetEntries(part["skim_cut"])
         f.Close()
-        # The skim must hold exactly this file after the current pre-cut, with every _dc feature.
+        # The skim must hold exactly this file after the current pre-cut, with every feature.
         stale = "skim %s: %%s. Remake it: python3 make_skims.py --tree %s --year %s" % (part["skim"], c["tree"], c["year"])
         with uproot.open(ml_samples.XROOTD + part["skim"]) as s:
             meta = {k.split(";")[0].split("/")[-1]: str(s[k]) for k in s.keys() if k.startswith("metadata/")}
             skim_branches = set(s[part["tree"]].keys())
-        wanted = needed + [f + ml_samples.DECORRELATED_SUFFIX for f in c["universe"]]
+        wanted = needed
         if meta["pre_cut"] != c["pre_cut"]:
             problems.append(stale % ("made with pre-cut %r" % meta["pre_cut"]))
         elif meta["source_file"] != part["file"] or int(meta["source_entries"]) != entries or int(meta["entries"]) != skim_entries:

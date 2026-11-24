@@ -1,7 +1,10 @@
 #ifndef VALIDATION_AUX_H
 #define VALIDATION_AUX_H
 
+#include <regex>
 #include <TString.h>
+#include <TPRegexp.h>
+#include <TObjArray.h>
 #include <TH1D.h>
 #include <TMath.h>
 #include <vector>
@@ -36,192 +39,79 @@ struct ReweightInput {
 
 static constexpr int kNBins = 10;
 
-
-static TString validationWeightExpression(const VarCfgSignal& var)
-{
-    return var.absVal ? Form("abs(%s)", var.expr.Data()) : var.expr;
-}
-
-static TString validationVariableTag(const VarCfgSignal& var)
-{
-    return var.tag.IsNull() ? var.expr : var.tag;
-}
-
-static double lookupWeight1D(const TH1D* hist, double value)
-{
-    const int bin = hist->GetXaxis()->FindBin(value);
-    return hist->GetBinContent(bin);
-}
-
-
-static std::vector<VarCfgSignal> getSignalVars(TString treeName, TString systemTag,
-                                                TString fitVariable,
-                                                double fitVariableMin, double fitVariableMax)
+// The compared variables: one list for every tree, the ranges of the B mesons, and the ranges the ntmix trees need
+// apart (the same for X(3872) and psi(2S)); Btktkmass per particle, in the window of flatER. The mass takes the range
+// and binning of the fit, the ML score starts at the lowest score cut of the fit, and the fitted variable comes first,
+// over the range of the analysis bin.
+static std::vector<VarCfgSignal> getSignalVars(TString treeName, TString fitVariable, double fitVariableMin,
+                                                double fitVariableMax, TString fitSelection, double massMin,
+                                                double massMax, int nMassBins, TString massAxisTitle)
 {
     std::vector<VarCfgSignal> vars = {
-        {"By", ";|y|;", kNBins, 0.0, 1.6, true},
-        {"nChargedTracks", ";N_{trk}^{corr};", kNBins, 0.0, 100.0, false},
-        {"CentBin", ";Centrality (%);", kNBins, 0.0, 100.0, false},
-        {"Bchi2Prob", ";Bchi2Prob;", kNBins, 0.0, 1.0, false},
-        {"Btrk1dR", ";Btrk1dR;", kNBins, 0.0, .5, false},
-        {"Btrk2dR", ";Btrk2dR;", kNBins, 0.0, .5, false},
-        {"BtrkPtimb", ";BtrkPtimb;", kNBins, 0.0, 1.0, false},
-        {"Btktkpt", ";Btktkpt;", kNBins, 0.0, 5.0, false},
-        {"Bujmass", ";Bujmass [GeV/c^{2}];", kNBins, 2.95, 3.25, false},
-        {"BujvProb", ";BujvProb;", kNBins, 0.0, 1.0, false},
-        {"Bnorm_svpvDistance_2D", ";Bnorm_svpvDistance_2D;", kNBins, 0.0, 35.0, false},
-        {"BsvpvDistance_2D", ";BsvpvDistance_2D;", kNBins, 0.0, 1.0, false},
-        {"BsvpvDisErr_2D", ";BsvpvDisErr_2D;", kNBins, 0.0, 0.025, false},
-        {"BQvalue", ";BQvalue;", kNBins, 0.0, 0.3, false},
-        {"Bnorm_trk1Dxy", ";Bnorm_trk1Dxy;", kNBins, -5.0, 5.0, false},
-        {"Bnorm_trk2Dxy", ";Bnorm_trk2Dxy;", kNBins, -5.0, 5.0, false},
-        {"Balpha", ";Balpha;", kNBins, 0.0, 3.0, false},
-        {"Bcos_dtheta", ";Bcos_dtheta;", kNBins, -1.0, 1.0, false},
-        {"Btktkmass", ";Btktkmass;", kNBins, 0.0, 2.0, false},
-        {"Btrk1Pt", ";Btrk1Pt;", kNBins, 0.0, 5.0, false},
-        {"Btrk2Pt", ";Btrk2Pt;", kNBins, 0.0, 5.0, false},
-        {"BtrkLeadPt", ";Leading-track p_{T};", kNBins, 0.0, 5.0, false},
-        {"BtrkSubPt", ";Subleading-track p_{T};", kNBins, 0.0, 2.5, false},
-        {"BtrkMaxdR", ";max #DeltaR(track,B);", kNBins, 0.0, 0.5, false},
-        {"BtrkMindR", ";min #DeltaR(track,B);", kNBins, 0.0, 0.5, false},
-        {"BtrkMaxAbsEta", ";max |#eta(track)|;", kNBins, 0.0, 2.4, false},
-        {"Btrk1Eta", ";Btrk1Eta;", kNBins, -2.4, 2.4, false},
-        {"Btrk2Eta", ";Btrk2Eta;", kNBins, -2.4, 2.4, false},
-        {"Btrk1Phi", ";Btrk1Phi;", kNBins, -3.2, 3.2, false},
-        {"Btrk2Phi", ";Btrk2Phi;", kNBins, -3.2, 3.2, false},
-        {"Btrk1PtErr", ";Btrk1PtErr;", kNBins, 0.0, 0.1, false},
-        {"Btrk2PtErr", ";Btrk2PtErr;", kNBins, 0.0, 0.1, false},
-        {"BtktkvProb", ";BtktkvProb;", kNBins, 0.0, 1.0, false},
+        {"Bmass", Form(";%s;", massAxisTitle.Data()), nMassBins, massMin, massMax, false},
+        {"Bpt", ";p_{T} [GeV/c];", kNBins, 7.5, 50.0, false},
+        {"By", ";|y|;", kNBins, 0.0, 2.4, true},
         {"BLxy*(Bmass/Bpt)", ";l_{xy} [cm];", kNBins, -0.2, 0.5, false, "lxy"},
-        {"Bmu1pt", ";Bmu1pt;", kNBins, 0.0, 20.0, false},
-        {"Bmu2pt", ";Bmu2pt;", kNBins, 0.0, 20.0, false},
-        {"BmuLeadPt", ";Leading-muon p_{T};", kNBins, 0.0, 20.0, false},
-        {"BmuSubPt", ";Subleading-muon p_{T};", kNBins, 0.0, 15.0, false},
-        {"BmuMaxdR", ";max #DeltaR(#mu,J/#psi);", kNBins, 0.0, 1.5, false},
-        {"BmuMindR", ";min #DeltaR(#mu,J/#psi);", kNBins, 0.0, 1.5, false},
-        {"BmuMaxAbsEta", ";max |#eta(#mu)|;", kNBins, 0.0, 2.4, false},
-        {"Bmu1eta", ";Bmu1eta;", kNBins, -2.4, 2.4, false},
-        {"Bmu2eta", ";Bmu2eta;", kNBins, -2.4, 2.4, false},
-        {"Bmu1phi", ";Bmu1phi;", kNBins, -3.2, 3.2, false},
-        {"Bmu2phi", ";Bmu2phi;", kNBins, -3.2, 3.2, false},
-        {"Bujpt", ";Bujpt;", kNBins, 0.0, 35.0, false},
-        {"Bujeta", ";Bujeta;", kNBins, -2.4, 2.4, false},
-        {"Bujphi", ";Bujphi;", kNBins, -3.2, 3.2, false},
-        {"Bujlxy", ";Bujlxy;", kNBins, -0.1, 0.1, false},
-        {"Btrk1Dz1", ";Btrk1Dz1;", kNBins, -0.5, 0.5, false},
-        {"Btrk2Dz1", ";Btrk2Dz1;", kNBins, -0.5, 0.5, false},
-        {"Btrk1DzError1", ";Btrk1DzError1;", kNBins, 0.0, 0.1, false},
-        {"Btrk2DzError1", ";Btrk2DzError1;", kNBins, 0.0, 0.1, false},
-        {"Btrk1Dxy1", ";Btrk1Dxy1;", kNBins, -0.06, 0.06, false},
-        {"Btrk2Dxy1", ";Btrk2Dxy1;", kNBins, -0.06, 0.06, false},
-        {"Btrk1DxyError1", ";Btrk1DxyError1;", kNBins, 0.0, 0.05, false},
-        {"Btrk2DxyError1", ";Btrk2DxyError1;", kNBins, 0.0, 0.05, false},
-        {"Btktketa", ";Btktketa;", kNBins, -2.4, 2.4, false},
-        {"Btktkphi", ";Btktkphi;", kNBins, -3.2, 3.2, false},
-        {"Btktky", ";Btktky;", kNBins, -2.4, 2.4, false},
-        {"Bdoubletpt", ";Bdoubletpt;", kNBins, 0.0, 10.0, false},
-        {"Bdoubleteta", ";Bdoubleteta;", kNBins, -2.4, 2.4, false},
-        {"Bdoubletphi", ";Bdoubletphi;", kNBins, -3.2, 3.2, false},
-        {"Bdoublety", ";Bdoublety;", kNBins, -2.4, 2.4, false},
-        {"Bnorm_trk1Dz", ";Bnorm_trk1Dz;", kNBins, -5.0, 5.0, false},
-        {"Bnorm_trk2Dz", ";Bnorm_trk2Dz;", kNBins, -5.0, 5.0, false}
+        {"Bmu1pt", ";#mu_{1} p_{T} [GeV/c];", kNBins, 0.0, 20.0, false},
+        {"Bmu1eta", ";#mu_{1} #eta;", kNBins, -2.4, 2.4, false},
+        {"Btrk1Eta", ";track_{1} #eta;", kNBins, -2.4, 2.4, false},
+        {"Bmu1phi", ";#mu_{1} #phi;", kNBins, -3.2, 3.2, false},
+        {"Btrk1Phi", ";track_{1} #phi;", kNBins, -3.2, 3.2, false},
+        {"CentBin", ";Centrality (%);", kNBins, 0.0, 100.0, false},
+        {"Bchi2Prob", ";B vertex probability;", kNBins, 0.0, 1.0, false},
+        {"BtktkvProb", ";track-pair vertex probability;", kNBins, 0.0, 1.0, false},
+        {"BujvProb", ";J/#psi vertex probability;", kNBins, 0.0, 1.0, false},
+        {"Prediction", ";ML score;", kNBins, 0.0, 1.0, false},
+        {"Bujpt", ";J/#psi p_{T} [GeV/c];", kNBins, 0.0, 35.0, false},
+        {"Btrk1Dxy1", ";track_{1} d_{xy} [cm];", kNBins, -0.06, 0.06, false},
+        {"Btrk1Dz1", ";track_{1} d_{z} [cm];", kNBins, -0.5, 0.5, false},
+        {"BsvpvDistance_2D", ";SV-PV distance (2D) [cm];", kNBins, 0.0, 1.0, false},
+        {"Btrk1PtErr", ";track_{1} p_{T} error [GeV/c];", kNBins, 0.0, 0.1, false}
     };
-
-    if (treeName == "ntKp") {
-        vars = {
-            {"By", ";|y|;", kNBins, 0.0, 2.4, true},
-            {"nChargedTracks", ";N_{trk}^{corr};", kNBins, 0.0, 100.0, false},
-            {"CentBin", ";Centrality (%);", kNBins, 0.0, 100.0, false},
-            {"Prediction", ";Classifier score;", kNBins, 0.0, 1.0, false},
-            {"Bchi2Prob", ";Bchi2Prob;", kNBins, 0.0, 1.0, false},
-            {"Btrk1dR", ";Btrk1dR;", kNBins, 0.0, 1.5, false},
-            {"Btrk1Dz1", ";Btrk1Dz1;", kNBins, -0.5, 0.5, false},
-            {"Bnorm_trk1Dz", ";Bnorm_trk1Dz;", kNBins, -20.0, 20.0, false},
-            {"Bmu1phi", ";Bmu1phi;", kNBins, -3.2, 3.2, false},
-            {"Btrk1Eta", ";Btrk1Eta;", kNBins, -2.4, 2.4, false},
-            {"Btrk1Phi", ";Btrk1Phi;", kNBins, -3.2, 3.2, false},
-            {"Bmu1pt", ";Bmu1pt;", kNBins, 0.0, 20.0, false},
-            {"Bujmass", ";Bujmass [GeV/c^{2}];", kNBins, 2.9, 3.3, false},
-            {"Bnorm_svpvDistance_2D", ";Bnorm_svpvDistance_2D;", kNBins, 0.0, 50.0, false},
-            {"BsvpvDistance_2D", ";BsvpvDistance_2D;", kNBins, 0.0, 1.0, false},
-            {"Bnorm_trk1Dxy", ";Bnorm_trk1Dxy;", kNBins, -25.0, 25.0, false},
-            {"Balpha", ";Balpha;", kNBins, 0.0, 1.0, false},
-            {"Bcos_dtheta", ";Bcos_dtheta;", kNBins, 0.995, 1.0, false},
-            {"Btrk1Pt", ";Btrk1Pt;", kNBins, 0.0, 15.0, false},
-            {"Bujpt", ";Bujpt;", kNBins, 0.0, 35.0, false},
-            {"Bujeta", ";Bujeta;", kNBins, -2.4, 2.4, false},
-            {"Bujphi", ";Bujphi;", kNBins, -3.2, 3.2, false},
-            {"Bujlxy", ";Bujlxy;", kNBins, 0.0, 0.5, false}
-        };
-    }
-
     if (treeName.BeginsWith("ntmix")) {
-        for (auto& v : vars) {
-            if (v.expr == "BmuMaxdR") { v.xmin = 0.0; v.xmax = 1.0; }
-            if (v.expr == "BmuMindR") { v.xmin = 0.0; v.xmax = 0.8; }
-            if (v.expr == "BQvalue") { v.xmin = 0.0; v.xmax = 0.2; }
-            if (v.expr == "BtrkMaxdR") { v.xmin = 0.0; v.xmax = 0.8; }
-            if (v.expr == "BsvpvDistance_2D") { v.xmin = 0.0; v.xmax = 1.0; }
-        }
+        vars.insert(vars.end(), {
+            {"Btrk1Pt", ";track_{1} p_{T} [GeV/c];", kNBins, 0.0, 5.0, false},
+            {"BmuMaxdR", ";max #DeltaR(#mu,J/#psi);", kNBins, 0.0, 1.0, false},
+            {"Btrk1dR", ";track_{1} #DeltaR;", kNBins, 0.0, 0.5, false},
+            {"nChargedTracks", ";N_{trk}^{corr};", kNBins, 0.0, 100.0, false},
+            {"Balpha", ";#alpha;", kNBins, 0.0, 3.0, false},
+            {"Btktkpt", ";track-pair p_{T} [GeV/c];", kNBins, 0.0, 5.0, false},
+            {"Bnorm_svpvDistance_2D", ";SV-PV distance (2D) / #sigma;", kNBins, 0.0, 35.0, false},
+            {"BQvalue", ";Q [GeV/c^{2}];", kNBins, 0.0, 0.2, false}
+        });
+    } else {
+        vars.insert(vars.end(), {
+            {"Btrk1Pt", ";track_{1} p_{T} [GeV/c];", kNBins, 0.0, 15.0, false},
+            {"BmuMaxdR", ";max #DeltaR(#mu,J/#psi);", kNBins, 0.0, 1.5, false},
+            {"Btrk1dR", ";track_{1} #DeltaR;", kNBins, 0.0, 1.5, false},
+            {"nChargedTracks", ";N_{trk}^{corr};", kNBins, 0.0, 10000.0, false},
+            {"Balpha", ";#alpha;", kNBins, 0.0, 0.1, false},
+            {"Btktkpt", ";track-pair p_{T} [GeV/c];", kNBins, 0.0, 10.0, false},
+            {"Bnorm_svpvDistance_2D", ";SV-PV distance (2D) / #sigma;", kNBins, 0.0, 100.0, false}
+        });
     }
+    // flatER windows: phi +-15 MeV, K* +-150 MeV
+    if (treeName == "ntmix_X3872") vars.push_back({"Btktkmass", ";m_{#pi#pi} [GeV/c^{2}];", kNBins, 0.55, 0.80, false});
+    if (treeName == "ntmix_PSI2S") vars.push_back({"Btktkmass", ";m_{#pi#pi} [GeV/c^{2}];", kNBins, 0.42, 0.61, false});
+    if (treeName == "ntphi") vars.push_back({"Btktkmass", ";m_{KK} [GeV/c^{2}];", kNBins, 1.0045, 1.0345, false});
+    if (treeName == "ntKstar") vars.push_back({"Btktkmass", ";m_{K#pi} [GeV/c^{2}];", kNBins, 0.746, 1.046, false});
 
-    if (treeName == "ntmix_X3872") {
-        for (auto& v : vars) {
-            if (v.expr == "Btktkmass") {
-                v.xmin = 0.55;
-                v.xmax = 0.80;
-            }
-            if (v.expr == "Bmass") { v.xmin = 3.6; v.xmax = 4.0; }
-        }
-
-    } else if (treeName == "ntmix_PSI2S") {
-        for (auto& v : vars) {
-            if (v.expr == "Btktkmass") { v.xmin = 0.42; v.xmax = 0.61; }
-            if (v.expr == "Bmass") { v.xmin = 3.6; v.xmax = 4.0; }
-        }
+    // the tag of the histogram and file names: the expression by default; the ML score from the lowest score cut of the
+    // fit ("Prediction > <cut>", the working point of each pT bin)
+    const std::string selection = fitSelection.Data();
+    const std::regex scoreCut("Prediction\\s*>\\s*([0-9.]+)");
+    for (auto& v : vars) {
+        if (v.tag.IsNull()) v.tag = v.expr;
+        if (v.expr != "Prediction") continue;
+        v.xmin = 1.0;
+        for (std::sregex_iterator it(selection.begin(), selection.end(), scoreCut), end; it != end; ++it)
+            v.xmin = std::min(v.xmin, std::stod((*it)[1].str()));
     }
-
-    if (systemTag.BeginsWith("PbPb")) {
-        for (auto& v : vars) {
-            if (v.expr == "By" && treeName.BeginsWith("ntmix")) {
-                v.xmin = 0.0;
-                v.xmax = 1.6;
-            }
-            if (v.expr == "nChargedTracks") {
-                v.xmin = 0.0;
-                v.xmax = 10000.0;
-            }
-        }
-    }
-
-    const bool isBMeson = treeName == "ntKp" || treeName == "ntphi" || treeName == "ntKstar";
-    if (isBMeson) {
-        for (auto& v : vars) {
-            if (v.expr == "Bchi2Prob") { v.xmin = 0.0; v.xmax = 1.0; }
-            if (v.expr == "Bdoubletpt") { v.xmin = 0.0; v.xmax = 10.0; }
-            if (v.expr == "Bnorm_svpvDistance_2D") { v.xmin = 0.0; v.xmax = 50.0; }
-            if (v.expr == "BsvpvDistance_2D") { v.xmin = 0.0; v.xmax = 1.0; }
-            if (v.expr == "Bnorm_trk1Dxy" || v.expr == "Bnorm_trk2Dxy") {
-                v.xmin = -25.0; v.xmax = 25.0;
-            }
-            if (v.expr == "Bnorm_trk1Dz" || v.expr == "Bnorm_trk2Dz") {
-                v.xmin = -20.0; v.xmax = 20.0;
-            }
-            if (v.expr == "Btrk1dR" || v.expr == "Btrk2dR") { v.xmin = 0.0; v.xmax = 1.5; }
-            if (v.expr == "Btrk1Pt" || v.expr == "Btrk2Pt") { v.xmin = 0.0; v.xmax = 15.0; }
-            if (v.expr == "BtrkLeadPt") { v.xmin = 0.0; v.xmax = 15.0; }
-            if (v.expr == "BtrkSubPt") { v.xmin = 0.0; v.xmax = 2.5; }
-            if (v.expr == "BtrkMaxdR" || v.expr == "BtrkMindR") { v.xmin = 0.0; v.xmax = 1.5; }
-            if (v.expr == "Bujlxy") { v.xmin = 0.0; v.xmax = 0.5; }
-        }
-    }
-    vars.erase(std::remove_if(vars.begin(), vars.end(), [&](const VarCfgSignal& var) {
-        return var.expr == fitVariable || validationVariableTag(var) == fitVariable;
-    }), vars.end());
-    const TString fitAxisTitle = fitVariable == "Bpt"
-        ? ";p_{T} [GeV/c];" : Form(";%s;", fitVariable.Data());
-    vars.insert(vars.begin(), {fitVariable, fitAxisTitle, kNBins,
-                              fitVariableMin, fitVariableMax, fitVariable == "By"});
+    // the fitted variable first, over the range of the analysis bin
+    const auto fitVar = std::find_if(vars.begin(), vars.end(), [&](const auto& v) { return v.tag == fitVariable; });
+    fitVar->xmin = fitVariableMin;
+    fitVar->xmax = fitVariableMax;
+    std::rotate(vars.begin(), fitVar, fitVar + 1);
 
     return vars;
 }
@@ -249,8 +139,7 @@ static TH1D* makeWeightHist(const TH1D* hData, const TH1D* hMC, const TString& n
             continue;
         }
         const double ratio = data / mc;
-        const double ratioErr = std::sqrt(std::pow(dataErr / mc, 2) +
-                                          std::pow(data * mcErr / (mc * mc), 2));
+        const double ratioErr = std::sqrt(std::pow(dataErr / mc, 2) + std::pow(data * mcErr / (mc * mc), 2));
         hWeight->SetBinContent(i, ratio);
         hWeight->SetBinError(i, ratioErr);
     }

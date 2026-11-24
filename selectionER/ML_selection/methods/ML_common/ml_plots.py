@@ -1,8 +1,5 @@
 """Figures of the ML selection checks.
 
-- decorrelation: made by make_skims.py per case. The background percentiles of every feature
-  versus Bmass before and after the mass decorrelation (flat after it), and the signal MC
-  distribution before and after (almost unchanged).
 - sculpting: made by feature_study.py for every trained candidate, from its scores file. The mass
   spectrum of the untrained DATA before and after the cut, and the background efficiency versus
   Bmass with the line of ml_fom.sculpting, both in its bins, with the mass regions of the
@@ -10,9 +7,14 @@
 - punzi_mass: also for every trained candidate. The whole DATA mass spectrum after the
   Punzi-optimal cut (page 1) and after the cuts of MASS_CUT_VARIATIONS around it (5% tighter, 5%,
   10%, 15% and 20% looser): an excess only at the optimal cut is a fluctuation of the few candidates
-  left at high threshold.
+  left at high threshold. Again in 1% steps (fine_variations), from 5% looser up to the tightest cut that
+  still keeps a DATA candidate. A Punzi optimum at no cut (threshold 0) takes the steps in the score
+  range instead.
 - punzi: also for every trained candidate. The Punzi FOM and the signal and Punzi-sideband
   background efficiencies versus the threshold, on all candidates, validation and training.
+- pt_dependence: also for every trained candidate. The efficiencies at the working point versus Bpt
+  (ml_fom.study_metrics) of the signal, the spectators and the sideband DATA, and the nonprompt over
+  prompt ratios: a selection without pT dependence is flat, and prompt and nonprompt alike.
 Every figure carries its case in a box at its top left corner (label_sample). c is the case dict of
 ml_samples.case: its mass regions (ML_selection/settings.py MASS) set the shading and the ranges.
 """
@@ -128,29 +130,45 @@ def punzi(scores, window_background, threshold, path, title, c):
         top.plot(grid, fom, ls=style, lw=width, marker=".", ms=3, color="black", label=f"Punzi FOM, {label}")
         bottom.plot(grid, signal, ls=style, lw=width, color="tab:red", label=f"signal eff., {label}")
         bottom.plot(grid, background, ls=style, lw=width, color="tab:blue", label=f"background eff., {label}")
+        if name == "all":
+            point = np.argmin(np.abs(grid - threshold))
+            working_point = (f"working point {threshold:.2f} (all): signal eff. {signal[point]:.3f}, "
+                             f"background eff. {background[point]:.2e}")
     for ax in (top, bottom):
-        ax.axvline(threshold, color="grey", ls="--", lw=1, label=f"working point {threshold:.2f}")
+        ax.axvline(threshold, color="grey", ls="--", lw=1, label=working_point)
     top.set_ylabel(f"e_S / S_min(B), a = {ml_fom.settings.PUNZI_A:g}, b = {ml_fom.settings.PUNZI_B:g}")
     top.set_title(title, fontsize=10)
-    top.legend(fontsize=8)
+    top.legend(fontsize=10)
     bottom.set_yscale("log")
     bottom.set_ylim(1e-4, 1.2)
     bottom.set_ylabel("efficiency")
     bottom.set_xlabel("classifier threshold (score >= threshold)")
-    bottom.legend(fontsize=7, loc="lower left")
+    bottom.legend(fontsize=9, loc="lower left")
     fig.tight_layout()
     label_sample(fig, c["label"])
     fig.savefig(path)
     plt.close(fig)
 
 
-def punzi_mass(bmass, score, threshold, path, title, c):
-    """All DATA after the pre-cut in the decorrelation range in 10 MeV bins, after the cut (top) and
-    before it (bottom): page 1 at the Punzi-optimal threshold, then one page per MASS_CUT_VARIATIONS.
+def fine_variations(score, threshold):
+    """punzi_mass variations in 1% steps of |threshold| (of the score range when the Punzi optimum is no cut,
+    threshold 0): from 5% looser up to the last cut that keeps a DATA candidate (score >= cut), so a loose
+    working point is followed until the DATA runs out."""
+    last = int(np.floor((np.max(score) - threshold) / (0.01 * (abs(threshold) or 1.0))))
+    return tuple(round(0.01 * k, 2) for k in range(-5, last + 1) if k)
+
+
+def punzi_mass(bmass, score, threshold, path, title, c, variations=MASS_CUT_VARIATIONS):
+    """All DATA after the pre-cut in data_range in 10 MeV bins, after the cut (top) and
+    before it (bottom): page 1 at the Punzi-optimal threshold, then one page per variation f of the
+    threshold, threshold + f |threshold| (threshold + f when the Punzi optimum is no cut, threshold 0).
     The window background is estimated from the Punzi sidebands as in optimalCUT_X_punzi.C."""
+    scale = abs(threshold) or 1.0
+    unit = "" if threshold else " of the score range"
     pages = [(threshold, title)] + [
-        (threshold + f * abs(threshold), f"DATA at a cut {100 * abs(f):g}% {'tighter' if f > 0 else 'looser'} "
-                                         f"than the Punzi-optimal {threshold:.4f}") for f in MASS_CUT_VARIATIONS]
+        (threshold + f * scale, f"DATA at a cut {threshold + f * scale:.4f}, {100 * abs(f):g}%{unit} "
+                                f"{'tighter' if f > 0 else 'looser'} than the Punzi-optimal {threshold:.4f}")
+        for f in variations]
     with PdfPages(path) as pdf:
         for cut, label in pages:
             fig = mass_after_cut(bmass, score, cut, label, c)
@@ -162,7 +180,7 @@ def punzi_mass(bmass, score, threshold, path, title, c):
 def mass_after_cut(bmass, score, threshold, title, c):
     """One page of punzi_mass."""
     m, w, s0, width, sides = c["peak"], c["punzi_half_width"], c["punzi_sideband_start"], c["punzi_sideband_width"], c["punzi_sides"]
-    edges = np.arange(c["decorrelation_range"][0], c["decorrelation_range"][1] + 1e-9, 0.010)
+    edges = np.arange(c["data_range"][0], c["data_range"][1] + 1e-9, 0.010)
     passed = score >= threshold
     weights = ml_fom.data_weights(bmass, c)   # the thinned DATA counted as often as it was thinned
     fig, (top, bottom) = plt.subplots(2, 1, sharex=True, figsize=(9, 9), gridspec_kw={"height_ratios": [2, 1.2]})
@@ -184,67 +202,48 @@ def mass_after_cut(bmass, score, threshold, title, c):
     return fig
 
 
-def decorrelation(data, signal, features, numbers, path, title, c):
-    """data: DATA skim arrays (Bmass, f, f_dc); signal: signal MC arrays with pThatreweight;
-    numbers: {feature: {"corr_raw", "corr_dc", "closure": {region: value}}}."""
-    edges = np.arange(c["decorrelation_range"][0], c["decorrelation_range"][1] + 1e-9, c["decorrelation_slice"])
-    centers = 0.5 * (edges[:-1] + edges[1:])
-    slices = [(data["Bmass"] >= a) & (data["Bmass"] < b) for a, b in zip(edges[:-1], edges[1:])]
-    levels = (0.1, 0.5, 0.9)
-    with PdfPages(path) as pdf:
-        fig, ax = plt.subplots(figsize=(9, 0.4 * len(features) + 2))
-        y = np.arange(len(features))
-        ax.barh(y + 0.2, [numbers[f]["corr_raw"] for f in features], 0.4, color="grey", label="raw")
-        ax.barh(y - 0.2, [numbers[f]["corr_dc"] for f in features], 0.4, color="tab:blue", label="decorrelated (_dc)")
-        ax.set_yticks(y)
-        ax.set_yticklabels(features)
-        ax.invert_yaxis()
-        ax.axvline(0.0, color="black", lw=0.8)
-        ax.set_xlabel("correlation with Bmass, DATA in the fit region")
-        ax.set_title(title, fontsize=11)
-        ax.legend()
-        fig.tight_layout()
-        label_sample(fig, c["label"])
-        pdf.savefig(fig)
-        plt.close(fig)
-        for f in features:
-            fig, (left, right) = plt.subplots(1, 2, figsize=(13, 5))
-            for low, high in c["decorrelation_excluded"]:
-                left.axvspan(low, high, color="grey", alpha=0.2, lw=0)
-            for level, style in zip(levels, (":", "-", "--")):
-                left.plot(centers, [np.quantile(data[f][s], level) for s in slices], color="grey", ls=style,
-                          label=f"raw {100 * level:.0f}%")
-                left.plot(centers, [np.quantile(data[f + "_dc"][s], level) for s in slices], color="tab:blue", ls=style,
-                          label=f"decorrelated {100 * level:.0f}%")
-            closure = ", ".join(f"{k} {v:.3f}" for k, v in numbers[f]["closure"].items())
-            left.set_title(f"{f}: DATA percentiles vs Bmass (grey bands: not in the fit)\n"
-                           f"corr {numbers[f]['corr_raw']:+.3f} → {numbers[f]['corr_dc']:+.3f}; closure {closure}", fontsize=9)
-            left.set_xlabel("Bmass [GeV]")
-            left.set_ylabel(f)
-            left.legend(fontsize=7, ncol=3)
-            low, high = np.quantile(signal[f], [0.005, 0.995])
-            bins = np.linspace(low, high, 61)
-            w = signal["pThatreweight"]
-            right.hist(signal[f], bins, weights=w, density=True, histtype="step", color="grey", label="raw")
-            right.hist(signal[f + "_dc"], bins, weights=w, density=True, histtype="step", color="tab:blue", label="decorrelated")
-            right.set_title(f"{f}: {c['inputs']['signal']['label']}, pThat-weighted", fontsize=9)
-            right.set_xlabel(f)
-            right.legend(fontsize=8)
-            fig.tight_layout()
-            label_sample(fig, c["label"])
-            pdf.savefig(fig)
-            plt.close(fig)
+def pt_dependence(metrics, path, title, c):
+    """metrics: ml_fom.study_metrics of one training. Top: the efficiencies at the working point in its Bpt bins
+    of the signal, the spectators and the DATA of the training sidebands; bottom: nonprompt over prompt, X(3872)
+    and psi(2S) (the inputs with a nonprompt partner)."""
+    dependence = metrics["pt_dependence"]
+    edges = np.array(dependence["edges"])
+    centers, half = 0.5 * (edges[:-1] + edges[1:]), 0.5 * np.diff(edges)
+    labels = {"signal": c["inputs"]["signal"]["label"], "background": "DATA, training sidebands",
+              **{key: c["inputs"][key]["label"] for key in c["spectators"]}}
+    fig, (top, bottom) = plt.subplots(2, 1, sharex=True, figsize=(9, 8), gridspec_kw={"height_ratios": [1.6, 1]})
+    for k, (name, label) in enumerate(labels.items()):
+        eff, err = np.array(dependence[name]).T
+        top.errorbar(centers + 0.08 * (k - 2) * half, eff, err, xerr=half, fmt="o", ms=4, label=label,
+                     color="black" if name == "background" else None)
+    top.set_yscale("log")
+    top.set_ylabel(f"efficiency at the working point {metrics['working_point']['threshold']:.2f}")
+    top.set_title(title, fontsize=10)
+    top.legend(fontsize=8)
+    for prompt, nonprompt in (("signal", "signal_nonprompt"), ("spectator", "spectator_nonprompt")):
+        if nonprompt in dependence:
+            (a, da), (b, db) = (np.array(dependence[key]).T for key in (nonprompt, prompt))
+            bottom.errorbar(centers, a / b, a / b * np.hypot(da / a, db / b), xerr=half, fmt="o", ms=4,
+                            label=f"{labels[nonprompt]} / {labels[prompt]}")
+    bottom.axhline(1.0, color="grey", ls="--", lw=1)
+    bottom.set_ylabel("nonprompt / prompt")
+    bottom.set_xlabel("Bpt [GeV]")
+    bottom.legend(fontsize=8)
+    fig.tight_layout()
+    label_sample(fig, c["label"])
+    fig.savefig(path)
+    plt.close(fig)
 
 
-def trimming(comparison, scores_all, scores_trimmed, path, title, c):
-    """fullPOOL/trimmed/comparison.pdf: the importance of fullPOOL/all with the trimming rule, the
-    metrics of all and trimmed side by side, their DATA mass spectra at their working points, and
-    their Punzi curves (comparison: the content of comparison.json)."""
-    rule = comparison["rule"]
-    runs = {"all": (comparison["all"], scores_all), "trimmed": (comparison["trimmed"], scores_trimmed)}
-    colors = {"all": "tab:blue", "trimmed": "tab:red"}
+def trimming(comparison, scores_full, scores_trimmed, path, title, c):
+    """fullPOOL/<name>/trimmed/comparison.pdf: the importance of the full set <name> with the trimming rule,
+    the metrics of the full set and of its trimmed version side by side, their DATA mass spectra at their
+    working points, and their Punzi curves (comparison: the content of comparison.json)."""
+    rule, full_name = comparison["rule"], comparison["set"]
+    runs = {full_name: (comparison["full"], scores_full), f"{full_name}/trimmed": (comparison["trimmed"], scores_trimmed)}
+    colors = dict(zip(runs, ("tab:blue", "tab:red")))
     with PdfPages(path) as pdf:
-        ranked = sorted(comparison["importance_of_all"].items(), key=lambda item: -item[1])
+        ranked = sorted(comparison["importance"].items(), key=lambda item: -item[1])
         names, shares = [n for n, _ in ranked], np.array([s for _, s in ranked])
         y = np.arange(len(names))
         fig, ax = plt.subplots(figsize=(9, 0.5 * len(names) + 2.5))
@@ -256,7 +255,7 @@ def trimming(comparison, scores_all, scores_trimmed, path, title, c):
         ax.set_yticklabels(names)
         ax.invert_yaxis()
         ax.set_xlim(0.0, 1.05)
-        ax.set_xlabel(f"importance share in fullPOOL/all ({comparison['all']['importance_method']})")
+        ax.set_xlabel(f"importance share in {full_name} ({comparison['full']['importance_method']})")
         ax.set_title(f"{title}: trimming")
         ax.legend(fontsize=8, loc="lower right")
         fig.tight_layout()
@@ -277,15 +276,15 @@ def trimming(comparison, scores_all, scores_trimmed, path, title, c):
             ax.set_xlim(-0.5, len(runs) - 0.5)
             ax.set_title(label, fontsize=10)
             ax.grid(axis="y", alpha=0.3)
-        gain = comparison["trimmed_minus_all"]
-        fig.suptitle(f"{title}: trimmed minus all (paired): " + ", ".join(
+        gain = comparison["trimmed_minus_full"]
+        fig.suptitle(f"{title}: {full_name}/trimmed minus {full_name} (paired): " + ", ".join(
             f"{f} {gain[f]['gain']:+.4f} ± {gain[f]['sigma']:.4f}" for f in ml_fom.FOMS), fontsize=10)
         fig.tight_layout()
         label_sample(fig, c["label"])
         pdf.savefig(fig)
         plt.close(fig)
 
-        edges = np.arange(c["decorrelation_range"][0], c["decorrelation_range"][1] + 1e-9, 0.010)
+        edges = np.arange(c["data_range"][0], c["data_range"][1] + 1e-9, 0.010)
         fig, ax = plt.subplots(figsize=(9, 6))
         m, w, s0, width, sides = c["peak"], c["punzi_half_width"], c["punzi_sideband_start"], c["punzi_sideband_width"], c["punzi_sides"]
         ax.axvspan(m - w, m + w, color="tab:red", alpha=0.12, lw=0)
@@ -295,7 +294,7 @@ def trimming(comparison, scores_all, scores_trimmed, path, title, c):
             ax.axvline(mass, color="tab:purple", ls="--", lw=0.8)
         highest = 0.0
         for name, (entry, scores) in runs.items():
-            bmass, score = ml_fom.all_data(scores)
+            bmass, score = scores["sculpt"]["bmass"], scores["sculpt"]["score"]
             weights = ml_fom.data_weights(bmass, c)
             passed = score >= entry["working_point"]["threshold"]
             counts = np.histogram(bmass[passed], edges, weights=weights[passed])[0]

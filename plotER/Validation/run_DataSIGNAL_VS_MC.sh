@@ -4,8 +4,17 @@ set -euo pipefail
 # Usage:
 #   bash run_DataSIGNAL_VS_MC.sh <tree> <system> [weight_to_apply] [weight_particle] [show_background] [output_directory] [signal_header] [mc_label] [show_comparison_label] [lxy_region] [fraction_file] [mixture_model] [mixture_fraction_hist] [write_payload]
 #
+# system: ppRef, one PbPb year (PbPb23, PbPb24, PbPb25, PbPb26: each year is validated on its own, against the MC of
+# its fit, the same MC for every year until each year has its own), a merged one (PbPb2325) or <system>_nonPrompt.
 # The fit model is fitER/ROOTfiles/<system>/nominalFitModel_<tree>_<system>.root: the single-year fit (roofitB.C)
-# or, for a PbPb year, the per-year file of the combined fit (combinedANA), whichever ran last.
+# or, for a PbPb year, the per-year file of the combined fit (combinedANA), whichever ran last. Outputs of a system:
+# Compare_<system>/<tree>/ (plots, with the system on every plot) and WEIGHTS/<tree>_<system>_<particle>_weight.root
+# (the nominal run, read by the Prediction maps of effER for the same year). The nominal run also writes
+# Compare_<system>/<tree>/sPlot/sPlot_<tree>_<system>_inclusive.root: the sPlot candidates with every DATA branch plus
+# sw_sig/sw_bkg(/sw_partReco), the yield-fit model and result, to project any variable later without refitting, and the
+# score of the MC under pThatreweight and the event weight of the system (MLScore_EventWeights.C). Then, every bin of the binned fits of the system
+# (fitResults_<tree>_<VAR>_<system>.root, VAR in BINNED_VARS): its own sPlot from the model of the bin,
+# sPlot/sPlot_<tree>_<system>_<VAR>_<low>_<high>.root (read by the Acc x Eff correction), plots in <VAR>/<bin>/.
 # Input files, the fit selection, and the fitted-variable range come from the fit model metadata.
 # With no weight_to_apply, the nominal run writes all hWeight_<variable> histograms.
 # Providing one weight variable implicitly requests a reweighted validation.
@@ -17,7 +26,7 @@ set -euo pipefail
 #   bash run_DataSIGNAL_VS_MC.sh ntmix_X3872 ppRef Bpt PSI2S
 #   bash run_DataSIGNAL_VS_MC.sh ntKp ppRef '' '' 0
 #   bash run_DataSIGNAL_VS_MC.sh ntKp PbPb23
-#   bash run_DataSIGNAL_VS_MC.sh ntKp PbPb24
+#   for y in PbPb23 PbPb24 PbPb25 PbPb26; do bash run_DataSIGNAL_VS_MC.sh ntphi $y; done
 
 TREE="${1:?Missing required tree argument. See usage above.}"
 SYSTEM="${2:?Missing required system argument. See usage above.}"
@@ -57,6 +66,7 @@ case "$TREE" in
     PARTICLE="X3872"
     WEIGHT_TREE="ntmix"
     MASS_AXIS_TITLE="m_{J/#psi #pi^{-} #pi^{+}} [GeV/c^{2}]"
+    PBPB_BINNED_VARS=(Bpt); PPREF_BINNED_VARS=(Bpt nChargedTracks)
     ;;
   ntmix_psi2s|ntmix_PSI2S)
     TREE="ntmix_PSI2S"
@@ -64,25 +74,35 @@ case "$TREE" in
     PARTICLE="PSI2S"
     WEIGHT_TREE="ntmix"
     MASS_AXIS_TITLE="m_{J/#psi #pi^{-} #pi^{+}} [GeV/c^{2}]"
+    PBPB_BINNED_VARS=(Bpt); PPREF_BINNED_VARS=(Bpt nChargedTracks)
     ;;
   ntphi)
     DATA_TREE="ntphi"
     PARTICLE="Bs"
     WEIGHT_TREE="ntphi"
     MASS_AXIS_TITLE="m_{J/#psi K^{+} K^{-}} [GeV/c^{2}]"
+    PBPB_BINNED_VARS=(Bpt CentBin); PPREF_BINNED_VARS=(Bpt)
     ;;
   ntKp)
     DATA_TREE="ntKp"
     PARTICLE="Bp"
     WEIGHT_TREE="ntKp"
     MASS_AXIS_TITLE="m_{J/#psi K^{+}} [GeV/c^{2}]"
+    PBPB_BINNED_VARS=(Bpt CentBin); PPREF_BINNED_VARS=(Bpt)
     ;;
   ntKstar)
     DATA_TREE="ntKstar"
     PARTICLE="B0"
     WEIGHT_TREE="ntKstar"
     MASS_AXIS_TITLE="m_{J/#psi #pi^{+} K^{-}} [GeV/c^{2}]"
+    PBPB_BINNED_VARS=(Bpt CentBin); PPREF_BINNED_VARS=(Bpt)
     ;;
+esac
+# the binned fits validated bin by bin after a nominal run
+case "$SYSTEM" in
+  PbPb23|PbPb24|PbPb25|PbPb26) BINNED_VARS=("${PBPB_BINNED_VARS[@]}") ;;
+  ppRef) BINNED_VARS=("${PPREF_BINNED_VARS[@]}") ;;
+  *) BINNED_VARS=() ;;
 esac
 
 if [[ -z "$SHOW_BACKGROUND" ]]; then
@@ -122,4 +142,17 @@ echo "  FRACTION_FILE = ${FRACTION_FILE:-<none>}"
 echo "  MIXTURE_MODEL = ${MIXTURE_MODEL:-<none>}"
 echo "  WRITE_PAYLOAD = $WRITE_PAYLOAD"
 
-root -l -b -q "DataSIGNAL_VS_MC.C(\"${MODEL}\",\"${TREE}\",\"${DATA_TREE}\",\"${MASS_AXIS_TITLE}\",\"${WEIGHT_FILE}\",\"${WEIGHT_TO_APPLY}\",\"${WEIGHT_PARTICLE}\",\"${SYSTEM}\",${SHOW_BACKGROUND},\"${OUTPUT_DIRECTORY}\",\"${SIGNAL_HEADER}\",\"${MC_LABEL}\",${SHOW_COMPARISON_LABEL},\"${LXY_REGION}\",\"${FRACTION_FILE}\",\"${MIXTURE_MODEL}\",\"${MIXTURE_FRACTION_HIST}\",${WRITE_PAYLOAD})"
+root -l -b -q "DataSIGNAL_VS_MC.C(\"${MODEL}\",1,\"${TREE}\",\"${DATA_TREE}\",\"${MASS_AXIS_TITLE}\",\"${WEIGHT_FILE}\",\"${WEIGHT_TO_APPLY}\",\"${WEIGHT_PARTICLE}\",\"${SYSTEM}\",${SHOW_BACKGROUND},\"${OUTPUT_DIRECTORY}\",\"${SIGNAL_HEADER}\",\"${MC_LABEL}\",${SHOW_COMPARISON_LABEL},\"${LXY_REGION}\",\"${FRACTION_FILE}\",\"${MIXTURE_MODEL}\",\"${MIXTURE_FRACTION_HIST}\",${WRITE_PAYLOAD})"
+
+# nominal run: the score under the MC weights, and every bin of the binned fits
+if [[ -z "$WEIGHT_TO_APPLY" && -z "$LXY_REGION" && -z "$MIXTURE_MODEL" && -z "$OUTPUT_DIRECTORY" ]]; then
+  root -l -b -q "MLScore_EventWeights.C(\"${MODEL}\",\"${TREE}\",\"${SYSTEM}\")"
+  for VAR in "${BINNED_VARS[@]}"; do
+    BINNED_MODEL="${BASE}/fitER/ROOTfiles/${SYSTEM}/fitResults_${TREE}_${VAR}_${SYSTEM}.root"
+    NBINS=$(python3 -c "import ROOT; f = ROOT.TFile.Open('${BINNED_MODEL}'); print(f.Get('analysisVarBins').GetNbinsX())" | tail -1)
+    for BIN in $(seq 1 "$NBINS"); do
+      echo "Binned validation: ${VAR} bin ${BIN}/${NBINS} (${BINNED_MODEL})"
+      root -l -b -q "DataSIGNAL_VS_MC.C(\"${BINNED_MODEL}\",${BIN},\"${TREE}\",\"${DATA_TREE}\",\"${MASS_AXIS_TITLE}\",\"${WEIGHT_FILE}\",\"\",\"${WEIGHT_PARTICLE}\",\"${SYSTEM}\",${SHOW_BACKGROUND},\"\",\"${SIGNAL_HEADER}\",\"${MC_LABEL}\",${SHOW_COMPARISON_LABEL},\"\",\"\",\"\",\"\",0)"
+    done
+  done
+fi

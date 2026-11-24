@@ -259,8 +259,7 @@ void FillPercentDifference(TH1D &difference, const TH1D &test, const TH1D &train
 {
    for (int bin = 1; bin <= difference.GetNbinsX(); ++bin) {
       const double reference = training.GetBinContent(bin);
-      difference.SetBinContent(
-         bin, reference > 0.0 ? 100.0 * (test.GetBinContent(bin) - reference) / reference : 0.0);
+      difference.SetBinContent(bin, reference > 0.0 ? 100.0 * (test.GetBinContent(bin) - reference) / reference : 0.0);
    }
 }
 
@@ -357,13 +356,16 @@ void SaveOutputs(const MLTMVA::Run &run,
       (event.classID == 0 ? signalTest : backgroundTest).Fill(event.score, event.weight);
    for (TH1D *histogram : {&signalTrain, &backgroundTrain, &signalTest, &backgroundTest})
       histogram->Scale(1.0 / histogram->Integral());
-   // The spectator MC samples of the case, each normalized.
+   // The prompt spectator MC samples of the case (not the nonprompt ones), each normalized.
    const std::vector<std::pair<int, int>> spectatorStyles = {{kOrange - 3, 2}, {kViolet + 1, 3}, {kGreen + 2, 4}};
    std::vector<std::unique_ptr<TH1D>> spectatorHistograms;
+   std::vector<TString> spectatorKeys;
    double maximum = std::max({signalTrain.GetMaximum(), backgroundTrain.GetMaximum(), signalTest.GetMaximum(),
                               backgroundTest.GetMaximum()});
-   for (std::size_t s = 0; s < spectators.size(); ++s) {
-      const auto &[key, spectator] = spectators[s];
+   for (const auto &[key, spectator] : spectators) {
+      if (key.EndsWith("_nonprompt")) continue;
+      const std::size_t s = spectatorKeys.size();
+      spectatorKeys.push_back(key);
       spectatorHistograms.push_back(std::make_unique<TH1D>("spectator_" + key, "", scoreBins, -1.0, 1.0));
       TH1D &histogram = *spectatorHistograms.back();
       histogram.Sumw2();
@@ -433,8 +435,8 @@ void SaveOutputs(const MLTMVA::Run &run,
    scoreLegend.AddEntry(&backgroundTrain, "Background train", "l");
    scoreLegend.AddEntry(&signalTest, "Signal test", "f");
    scoreLegend.AddEntry(&backgroundTest, "Background test", "f");
-   for (std::size_t s = 0; s < spectators.size(); ++s)
-      scoreLegend.AddEntry(spectatorHistograms[s].get(), run.settings.inputs.at(spectators[s].first).label, "l");
+   for (std::size_t s = 0; s < spectatorKeys.size(); ++s)
+      scoreLegend.AddEntry(spectatorHistograms[s].get(), run.settings.inputs.at(spectatorKeys[s]).label, "l");
    scoreLegend.Draw();
    TLegend ksLegend(0.55, 0.68, 0.88, 0.88);
    ksLegend.SetBorderSize(0);
@@ -449,8 +451,7 @@ void SaveOutputs(const MLTMVA::Run &run,
    for (int bin = 1; bin <= scoreBins; ++bin)
       maximumDifference = std::max(
          maximumDifference,
-         std::max(std::abs(signalDifference.GetBinContent(bin)),
-                  std::abs(backgroundDifference.GetBinContent(bin))));
+         std::max(std::abs(signalDifference.GetBinContent(bin)), std::abs(backgroundDifference.GetBinContent(bin))));
    maximumDifference = std::min(250.0, 1.2 * maximumDifference);
    signalDifference.SetMinimum(-maximumDifference);
    signalDifference.SetMaximum(maximumDifference);
@@ -476,8 +477,7 @@ void SaveOutputs(const MLTMVA::Run &run,
    DrawSampleLabel(scoreCanvas, label);
    scoreCanvas.SaveAs(outputDir + "/score_distributions.pdf");
 
-   TH2D confusion("confusion_matrix", Form("Confusion Matrix (thr = %.3f)", threshold),
-                  2, 0, 2, 2, 0, 2);
+   TH2D confusion("confusion_matrix", Form("Confusion Matrix (thr = %.3f)", threshold), 2, 0, 2, 2, 0, 2);
    confusion.GetXaxis()->SetBinLabel(1, "Pred. bkg");
    confusion.GetXaxis()->SetBinLabel(2, "Pred. sig");
    confusion.GetYaxis()->SetBinLabel(1, "True sig");
@@ -511,8 +511,7 @@ void SaveOutputs(const MLTMVA::Run &run,
    confusionText.SetTextColor(kBlack);
    for (int xBin = 1; xBin <= 2; ++xBin)
       for (int yBin = 1; yBin <= 2; ++yBin)
-         confusionText.DrawLatex(xBin - 0.5, yBin - 0.5,
-                                 Form("%.3f", confusion.GetBinContent(xBin, yBin)));
+         confusionText.DrawLatex(xBin - 0.5, yBin - 0.5, Form("%.3f", confusion.GetBinContent(xBin, yBin)));
    DrawSampleLabel(confusionCanvas, label);
    confusionCanvas.SaveAs(outputDir + "/confusion_matrix.pdf");
 
@@ -571,11 +570,9 @@ void SaveOutputs(const MLTMVA::Run &run,
       importanceMarkers.back().SetMarkerSize(0.9);
       importanceMarkers.back().Draw();
       importanceText.SetTextColor(kGreen + 3);
-      importanceText.DrawLatex(cumulative + 1.0, y + 0.14,
-                               Form("%.1f%%", cumulative));
+      importanceText.DrawLatex(cumulative + 1.0, y + 0.14, Form("%.1f%%", cumulative));
       importanceText.SetTextColor(kBlack);
-      importanceText.DrawLatex(individual + 1.0, y - 0.14,
-                               Form("%.1f%%", individual));
+      importanceText.DrawLatex(individual + 1.0, y - 0.14, Form("%.1f%%", individual));
    }
    TLegend importanceLegend(0.67, 0.75, 0.93, 0.88);
    importanceLegend.SetBorderSize(0);
@@ -607,8 +604,7 @@ void SaveOutputs(const MLTMVA::Run &run,
    historyLegend.SetBorderSize(0);
    historyLegend.SetFillStyle(0);
    historyLegend.SetHeader(
-      Form("AUC gap at round %.0f: %.4f", history.rounds.back(),
-           history.trainAUC.back() - history.testAUC.back()));
+      Form("AUC gap at round %.0f: %.4f", history.rounds.back(), history.trainAUC.back() - history.testAUC.back()));
    historyLegend.AddEntry(&trainHistory, "Train AUC", "l");
    historyLegend.AddEntry(&testHistory, "Validation AUC", "l");
    historyLegend.Draw();
@@ -845,13 +841,11 @@ void TMVA_train(TString caseName = "",
    factory->TestAllMethods();
    factory->EvaluateAllMethods();
 
-   auto *method = dynamic_cast<TMVA::MethodBDT *>(
-      factory->GetMethod("dataset", MLTMVA::METHOD_NAME));
+   auto *method = dynamic_cast<TMVA::MethodBDT *>(factory->GetMethod("dataset", MLTMVA::METHOD_NAME));
    const std::vector<double> boostWeights = method->GetBoostWeights();
    tmvaOutput->Write();
 
-   std::vector<ScoredEvent> training =
-      ReadScoredEvents(tmvaOutput->Get<TTree>("dataset/TrainTree"), run.features);
+   std::vector<ScoredEvent> training = ReadScoredEvents(tmvaOutput->Get<TTree>("dataset/TrainTree"), run.features);
    auto [validation, testing] = SplitValidationTest(ReadScoredEvents(tmvaOutput->Get<TTree>("dataset/TestTree"), run.features));
    BalanceClassWeights(training);
    BalanceClassWeights(validation);

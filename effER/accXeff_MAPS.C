@@ -18,12 +18,14 @@
 #include <vector>
 
 #include "aux/uti.h"
+#include "../flatER/EventWeight.h"
 
 // One call writes one exact (dimension, efficiency-weight) map of one tree in one year.
-// The binned Bpt fit of the year (../fitER/ROOTfiles/<YEAR>/) provides the input MC, the reconstructed
-// selection, and the analysis bins used by the 0D Nsel/Nacc map. The input MC is a scored sample (selectionER),
-// which holds only the reconstructed tree: the generator tree comes from the flat file its metadata names
-// (input_file). Every MC count uses pThatreweight.
+// The binned Bpt fit of the year (../fitER/ROOTfiles/<YEAR>/) provides the input MC of the year, the reconstructed
+// selection, and the analysis bins used by the 0D Nsel/Nacc map: each year reads the MC its own fit read. The
+// generator tree ntGen is read from the flat MC of the year, the one GetAccEffSetup names (aux/uti.h, the shared area).
+// The generated and accepted counts (ntGen) use pThatreweight; the selected candidates use the MC weight of the fit
+// (mcWeight: pThatreweight, or pThatreweight times an event weight, whose mean over the MC events is 1).
 //
 // root -l -b -q 'accXeff_MAPS.C("ntmix_PSI2S","PbPb23","2D","raw")'
 // root -l -b -q 'accXeff_MAPS.C("ntmix_PSI2S","PbPb23","2D","Bpt")'
@@ -50,23 +52,20 @@ void accXeff_MAPS(TString treename = "ntmix_X3872",
         "../fitER/ROOTfiles/%s/fitResults_%s_Bpt_%s.root",
         SYSTEM.Data(), treename.Data(), SYSTEM.Data());
     std::unique_ptr<TFile> fitMetadataFile(TFile::Open(fitMetadataPath, "READ"));
-    const TString mcPath =
-        static_cast<TObjString*>(fitMetadataFile->Get("inputMC"))->GetString();
-    const TString recoSelection =
-        static_cast<TObjString*>(fitMetadataFile->Get("selectionCut"))->GetString();
-    TH1D* analysisVarBins =
-        static_cast<TH1D*>(fitMetadataFile->Get("analysisVarBins"));
+    const TString mcPath = static_cast<TObjString*>(fitMetadataFile->Get("inputMC"))->GetString();
+    const TString recoSelection = static_cast<TObjString*>(fitMetadataFile->Get("selectionCut"))->GetString();
+    const TString mcWeight = static_cast<TObjString*>(fitMetadataFile->Get("mcWeight"))->GetString();
+    TH1D* analysisVarBins = static_cast<TH1D*>(fitMetadataFile->Get("analysisVarBins"));
     std::vector<double> analysisBins;
     for (int bin = 1; bin <= analysisVarBins->GetNbinsX(); ++bin) {
         analysisBins.push_back(analysisVarBins->GetXaxis()->GetBinLowEdge(bin));
     }
-    analysisBins.push_back(
-        analysisVarBins->GetXaxis()->GetBinUpEdge(analysisVarBins->GetNbinsX()));
+    analysisBins.push_back(analysisVarBins->GetXaxis()->GetBinUpEdge(analysisVarBins->GetNbinsX()));
 
     std::unique_ptr<TFile> input(TFile::Open(mcPath, "READ"));
     TTree* recoTree = static_cast<TTree*>(input->Get(treename));
-    const TString genPath =
-        static_cast<TObjString*>(input->Get("metadata/input_file"))->GetString();
+    // The generator tree ntGen: in the flat MC of the year (GetAccEffSetup).
+    const TString genPath = setup.generatorMC;
     std::unique_ptr<TFile> genInput(TFile::Open(genPath, "READ"));
     TTree* genTree = static_cast<TTree*>(genInput->Get("ntGen"));
 
@@ -79,14 +78,12 @@ void accXeff_MAPS(TString treename = "ntmix_X3872",
             "../plotER/Validation/WEIGHTS/%s_%s_%s_weight.root",
             setup.dataTree.Data(), SYSTEM.Data(), setup.particleTag.Data());
         weightFile.reset(TFile::Open(weightPath, "READ"));
-        validationWeight = static_cast<TH1D*>(
-            weightFile->Get(Form("hWeight_%s", WEIGHT.Data())));
+        validationWeight = static_cast<TH1D*>(weightFile->Get(Form("hWeight_%s", WEIGHT.Data())));
         recoWeightExpression = static_cast<TNamed*>(
             weightFile->Get(Form("weightExpression_%s", WEIGHT.Data())))->GetTitle();
     }
 
-    const TString muonAcceptance =
-        "(((Gmu1pt >= 3.5 && abs(Gmu1eta) < 1.2) || "
+    const TString muonAcceptance = "(((Gmu1pt >= 3.5 && abs(Gmu1eta) < 1.2) || "
         "(Gmu1pt >= 5.47 - 1.89*abs(Gmu1eta) && abs(Gmu1eta) >= 1.2 && abs(Gmu1eta) < 2.1) || "
         "(Gmu1pt >= 1.5 && abs(Gmu1eta) >= 2.1 && abs(Gmu1eta) < 2.4)) && "
         "((Gmu2pt >= 3.5 && abs(Gmu2eta) < 1.2) || "
@@ -97,30 +94,21 @@ void accXeff_MAPS(TString treename = "ntmix_X3872",
         : Form("(Gtk1pt > %g && abs(Gtk1eta) < 2.4 && "
                "Gtk2pt > %g && abs(Gtk2eta) < 2.4)",
                setup.trackPtMin, setup.trackPtMin);
-    const TString genCut = Form(
-        "(Gpt > %g && Gpt < %g && abs(Gy) < %g)",
-        ptMin, ptMax, setup.map.absYMax);
-    const TString accCut =
-        "(" + genCut + " && " + muonAcceptance + " && " + trackAcceptance + ")";
+    const TString genCut = Form("(Gpt > %g && Gpt < %g && abs(Gy) < %g)", ptMin, ptMax, setup.map.absYMax);
+    const TString accCut = "(" + genCut + " && " + muonAcceptance + " && " + trackAcceptance + ")";
 
     TH1* hDenAcc = nullptr;
     TH1* hNumAcc = nullptr;
     TH1* hNumEff = nullptr;
     if (DIMENSION == "0D") {
-        hDenAcc = new TH1D("hDen_ACC", ";p_{T} [GeV];Generated",
-                           analysisBins.size() - 1, analysisBins.data());
-        hNumAcc = new TH1D("hNum_ACC", ";p_{T} [GeV];Accepted",
-                           analysisBins.size() - 1, analysisBins.data());
-        hNumEff = new TH1D("hNum_EFF", ";p_{T} [GeV];Selected",
-                           analysisBins.size() - 1, analysisBins.data());
+        hDenAcc = new TH1D("hDen_ACC", ";p_{T} [GeV];Generated", analysisBins.size() - 1, analysisBins.data());
+        hNumAcc = new TH1D("hNum_ACC", ";p_{T} [GeV];Accepted", analysisBins.size() - 1, analysisBins.data());
+        hNumEff = new TH1D("hNum_EFF", ";p_{T} [GeV];Selected", analysisBins.size() - 1, analysisBins.data());
     }
     if (DIMENSION == "1D") {
-        hDenAcc = new TH1D("hDen_ACC", ";p_{T} [GeV];Generated",
-                           ptBins.size() - 1, ptBins.data());
-        hNumAcc = new TH1D("hNum_ACC", ";p_{T} [GeV];Accepted",
-                           ptBins.size() - 1, ptBins.data());
-        hNumEff = new TH1D("hNum_EFF", ";p_{T} [GeV];Selected",
-                           ptBins.size() - 1, ptBins.data());
+        hDenAcc = new TH1D("hDen_ACC", ";p_{T} [GeV];Generated", ptBins.size() - 1, ptBins.data());
+        hNumAcc = new TH1D("hNum_ACC", ";p_{T} [GeV];Accepted", ptBins.size() - 1, ptBins.data());
+        hNumEff = new TH1D("hNum_EFF", ";p_{T} [GeV];Selected", ptBins.size() - 1, ptBins.data());
     }
     if (DIMENSION == "2D") {
         hDenAcc = new TH2D("hDen_ACC", ";p_{T} [GeV];|y|;Generated",
@@ -181,14 +169,16 @@ void accXeff_MAPS(TString treename = "ntmix_X3872",
         ++accepted;
     }
 
-    TTreeFormula recoCutFormula("mapRecoCut", recoSelection, recoTree);
+    // the selected MC in memory, with the MC weight of the fit as the branch mcWeight (flatER/EventWeight.h)
+    gROOT->cd();
+    recoTree = recoTree->CopyTree(recoSelection);
+    AddMCWeightBranch(recoTree, mcWeight, treename, SYSTEM);
     TTreeFormula recoPtFormula("mapRecoPt", "Bpt", recoTree);
     TTreeFormula recoYFormula("mapRecoY", "By", recoTree);
-    TTreeFormula recoPThatFormula("mapRecoPThat", "pThatreweight", recoTree);
+    TTreeFormula recoPThatFormula("mapRecoPThat", "mcWeight", recoTree);
     std::unique_ptr<TTreeFormula> variableWeightFormula;
     if (validationWeight) {
-        variableWeightFormula.reset(new TTreeFormula(
-            "mapVariableWeight", recoWeightExpression, recoTree));
+        variableWeightFormula.reset(new TTreeFormula("mapVariableWeight", recoWeightExpression, recoTree));
     }
     Long64_t selected = 0;
     Int_t currentRecoTree = -1;
@@ -197,14 +187,11 @@ void accXeff_MAPS(TString treename = "ntmix_X3872",
         recoTree->GetEntry(entry);
         if (recoTree->GetTreeNumber() != currentRecoTree) {
             currentRecoTree = recoTree->GetTreeNumber();
-            recoCutFormula.UpdateFormulaLeaves();
             recoPtFormula.UpdateFormulaLeaves();
             recoYFormula.UpdateFormulaLeaves();
             recoPThatFormula.UpdateFormulaLeaves();
             if (variableWeightFormula) variableWeightFormula->UpdateFormulaLeaves();
         }
-        recoCutFormula.GetNdata();
-        if (recoCutFormula.EvalInstance() == 0.0) continue;
         recoPtFormula.GetNdata();
         recoYFormula.GetNdata();
         recoPThatFormula.GetNdata();
@@ -214,15 +201,13 @@ void accXeff_MAPS(TString treename = "ntmix_X3872",
         double weight = recoPThatFormula.EvalInstance();
         if (variableWeightFormula) {
             variableWeightFormula->GetNdata();
-            const int weightBin = validationWeight->GetXaxis()->FindFixBin(
-                variableWeightFormula->EvalInstance());
+            const int weightBin = validationWeight->GetXaxis()->FindFixBin(variableWeightFormula->EvalInstance());
             if (weightBin >= 1 && weightBin <= validationWeight->GetNbinsX()) {
                 weight *= validationWeight->GetBinContent(weightBin);
             }
         }
         if (DIMENSION == "2D") {
-            static_cast<TH2D*>(hNumEff)->Fill(
-                recoPt, recoAbsY, weight);
+            static_cast<TH2D*>(hNumEff)->Fill(recoPt, recoAbsY, weight);
         }
         if (DIMENSION == "0D" || DIMENSION == "1D") {
             hNumEff->Fill(recoPt, weight);
@@ -242,39 +227,28 @@ void accXeff_MAPS(TString treename = "ntmix_X3872",
     if (DIMENSION == "1D" || DIMENSION == "2D") {
         hAccEff->Divide(hNumEff, hDenAcc);
     }
-    hAcc->SetTitle(DIMENSION == "2D"
-        ? "Acceptance;p_{T} [GeV];|y|"
-        : "Acceptance;p_{T} [GeV];Acceptance");
-    hEff->SetTitle(DIMENSION == "2D"
-        ? "Efficiency;p_{T} [GeV];|y|"
-        : "Efficiency;p_{T} [GeV];Efficiency");
+    hAcc->SetTitle(DIMENSION == "2D" ? "Acceptance;p_{T} [GeV];|y|" : "Acceptance;p_{T} [GeV];Acceptance");
+    hEff->SetTitle(DIMENSION == "2D" ? "Efficiency;p_{T} [GeV];|y|" : "Efficiency;p_{T} [GeV];Efficiency");
     if (DIMENSION == "0D") {
-        hAccEff->SetTitle("0D N_{sel}/N_{acc};p_{T} [GeV];A#times#epsilon");
+        hAccEff->SetTitle("0D N_{sel}/N_{acc};p_{T} [GeV];#alpha#times#varepsilon");
     }
     if (DIMENSION == "1D") {
-        hAccEff->SetTitle(
-            "Acceptance #times efficiency;p_{T} [GeV];A#times#epsilon");
+        hAccEff->SetTitle("Acceptance #times efficiency;p_{T} [GeV];#alpha#times#varepsilon");
     }
     if (DIMENSION == "2D") {
-        hAccEff->SetTitle(Form(
-            "%s acceptance #times efficiency;p_{T} [GeV];|y|",
-            particleLabel.Data()));
+        hAccEff->SetTitle(Form("%s acceptance #times efficiency;p_{T} [GeV];|y|", particleLabel.Data()));
         TCanvas canvasAcc("c_ACC", "", 900, 700);
         canvasAcc.SetRightMargin(0.15);
         static_cast<TH2D*>(hAcc)->SetMinimum(0.0);
-        static_cast<TH2D*>(hAcc)->SetMaximum(
-            std::max(1.0, 1.05 * hAcc->GetMaximum()));
+        static_cast<TH2D*>(hAcc)->SetMaximum(std::max(1.0, 1.05 * hAcc->GetMaximum()));
         static_cast<TH2D*>(hAcc)->SetContour(50);
         hAcc->Draw("COLZ");
-        canvasAcc.SaveAs(Form(
-            "%s/2Dmaps/%s_%s_ACC.pdf",
-            outputDir.Data(), treename.Data(), SYSTEM.Data()));
+        canvasAcc.SaveAs(Form("%s/2Dmaps/%s_%s_ACC.pdf", outputDir.Data(), treename.Data(), SYSTEM.Data()));
 
         TCanvas canvasEff("c_EFF", "", 900, 700);
         canvasEff.SetRightMargin(0.15);
         static_cast<TH2D*>(hEff)->SetMinimum(0.0);
-        static_cast<TH2D*>(hEff)->SetMaximum(
-            std::max(1.0, 1.05 * hEff->GetMaximum()));
+        static_cast<TH2D*>(hEff)->SetMaximum(std::max(1.0, 1.05 * hEff->GetMaximum()));
         static_cast<TH2D*>(hEff)->SetContour(50);
         hEff->Draw("COLZ");
         canvasEff.SaveAs(Form(
@@ -284,8 +258,7 @@ void accXeff_MAPS(TString treename = "ntmix_X3872",
         TCanvas canvasAccEff("c_ACCxEFF", "", 900, 700);
         canvasAccEff.SetRightMargin(0.15);
         static_cast<TH2D*>(hAccEff)->SetMinimum(0.0);
-        static_cast<TH2D*>(hAccEff)->SetMaximum(
-            std::max(1.0, 1.05 * hAccEff->GetMaximum()));
+        static_cast<TH2D*>(hAccEff)->SetMaximum(std::max(1.0, 1.05 * hAccEff->GetMaximum()));
         static_cast<TH2D*>(hAccEff)->SetContour(50);
         hAccEff->Draw("COLZ");
         canvasAccEff.SaveAs(Form(
@@ -330,28 +303,25 @@ void accXeff_MAPS(TString treename = "ntmix_X3872",
     TNamed("inputMC", mcPath.Data()).Write();
     TNamed("generatorInputMC", genPath.Data()).Write();
     TNamed("selectionCut", recoSelection.Data()).Write();
+    TNamed("selectedWeight", mcWeight.Data()).Write();
+    TNamed("eventWeightsFile", EventWeightsFile(treename, SYSTEM).Data()).Write();
     TNamed("fitMetadataFile", fitMetadataPath.Data()).Write();
     TNamed("generatorCut", genCut.Data()).Write();
     TNamed("acceptanceCut", accCut.Data()).Write();
     TNamed("appliedWeightParticle", setup.particleTag.Data()).Write();
-    TNamed("appliedWeightVariable",
-           WEIGHT == "raw" ? "none" : WEIGHT.Data()).Write();
+    TNamed("appliedWeightVariable", WEIGHT == "raw" ? "none" : WEIGHT.Data()).Write();
     TNamed("recoWeightExpression", recoWeightExpression.Data()).Write();
-    TNamed("validationWeightScope", WEIGHT == "raw"
-        ? "none" : "selected reconstructed numerator only").Write();
+    TNamed("validationWeightScope", WEIGHT == "raw" ? "none" : "selected reconstructed numerator only").Write();
     TNamed("validationWeightFile", weightPath.Data()).Write();
     if (validationWeight) validationWeight->Write("hAppliedWeight");
     output.Close();
 
     std::cout << "[accXeff_MAPS] " << treename << " " << SYSTEM << " "
               << DIMENSION << " " << WEIGHT
-              << ": generated=" << generated
-              << ", accepted=" << accepted
-              << ", selected=" << selected << std::endl;
-    std::cout << "[accXeff_MAPS] all MC counts use pThatreweight";
+              << ": generated=" << generated << ", accepted=" << accepted << ", selected=" << selected << std::endl;
+    std::cout << "[accXeff_MAPS] generated and accepted counts use pThatreweight, selected ones " << mcWeight;
     if (validationWeight) {
-        std::cout << "; only the selected numerator also uses hWeight_"
-                  << WEIGHT << "(" << recoWeightExpression << ")";
+        std::cout << "; only the selected numerator also uses hWeight_" << WEIGHT << "(" << recoWeightExpression << ")";
     }
     std::cout << std::endl;
 

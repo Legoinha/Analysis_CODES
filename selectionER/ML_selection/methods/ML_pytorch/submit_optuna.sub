@@ -15,7 +15,7 @@ initialdir = /eos/user/h/hmarques/Analysis_CODES/selectionER/ML_selection/method
 executable = run_nn_batch.sh
 arguments = NN_optuna.py --case $(tree)/$(year) --fom $(fom) --trials $(trials) --max-epochs $(max_epochs) --early-stopping $(early_stopping) --timeout-hours $(timeout_hours) --summary-subdir $(summary_subdir) --scan-tag $(ClusterId) --seed $(ProcId)
 
-transfer_input_files = NN_optuna.py, NN_train.py, ../ML_common/ml_fom.py, ../ML_common/ml_samples.py, ../ML_common/ml_decorrelation.py, ../ML_common/ml_plots.py, ../../settings.py
+transfer_input_files = NN_optuna.py, NN_train.py, ../ML_common/ml_fom.py, ../ML_common/ml_samples.py, ../ML_common/ml_plots.py, ../../settings.py
 transfer_output_files = $(sample_output_dir)/$(summary_subdir)/$(summary_name)
 
 output = condor_logs/optuna_$(tree)_$(year)_$(fom)_$(ClusterId)_$(ProcId).out

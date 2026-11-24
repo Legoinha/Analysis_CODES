@@ -6,50 +6,46 @@
 #include <TLine.h>
 #include <TLegend.h>
 #include <TLatex.h>
-#include <TChain.h>
+#include <TObjString.h>
 #include <TSystem.h>
 #include <TStyle.h>
 #include <iostream>
 #include <vector>
+#include <algorithm>
 
 #include "aux/parameters.h"
 #include "aux/masses.h"
 
-void plot_Data(TString TREE ="ntmix", TString systemNAME = "PbPb"){
+// The DATA mass spectrum of one tree under the selection of the fits: one Punzi record per sample (selectionER/optimalCUT/
+// <record tree>/<case>/<tag>/punzi_summary.root, the one fitER/fit_inputs.sh read_record finds for a tree and system),
+// its scored DATA file (metadata data_file) cut at the pre-cut and pT range of the inclusive bin with the working point of
+// each pT bin of the scan in that bin; several records (the PbPb years) add up. systemNAME labels the plot.
+//   root -l -b -q 'plot_Data.C("ntKp", "PbPb23", {"/eos/user/h/hmarques/Analysis_CODES/selectionER/optimalCUT/ntKp/PbPb23/xgb_external/punzi_summary.root"})'
+void plot_Data(TString TREE, TString systemNAME, std::vector<TString> RECORDS){
     gStyle->SetOptStat(0);
 
-    // Create a TChain and add all files from the directory
-    TChain chain(Form("%s", TREE.Data()));
-
-    // "PbPb" merges PbPb23+24+25, "PbPb_plus18" also adds PbPb18
-    bool mergedPbPb = (systemNAME == "PbPb" || systemNAME == "PbPb_plus18");
-    bool addPbPb18  = (systemNAME.Contains("PbPb18") || systemNAME == "PbPb_plus18");
-
-    std::vector<TString> PbPbYEARs;
-    for (TString year : {"PbPb23", "PbPb24", "PbPb25"}) {
-        if (mergedPbPb || systemNAME.Contains(year)) PbPbYEARs.push_back(year);
-    }
-    bool isRun3PbPb = !PbPbYEARs.empty();
-
-    for (const TString& PbPbYEAR : PbPbYEARs) { // PbPb23 / PbPb24 / PbPb25 data
-        if (TREE == "ntmix") {
-            chain.Add(Form("/eos/user/h/hmarques/RUN3_Data_MC_sharing/X3872/%s/flat_ntmix_%s_DATA.root", PbPbYEAR.Data(), PbPbYEAR.Data()));
-            //chain.Add("/eos/user/h/hmarques/Analysis_CODES/selectionER/ML_tmva/scored_samples/flat_ntmix_PbPb23_scored_DATA.root");
-        } else {
-            chain.Add(Form("/eos/user/h/hmarques/RUN3_Data_MC_sharing/Bmesons/%s/flat_%s_%s_DATA.root", PbPbYEAR.Data(), TREE.Data(), PbPbYEAR.Data()));
+    struct Sample { TString file; TString cut; };
+    std::vector<Sample> samples;
+    for (const TString& record : RECORDS) {
+        TFile f(record);
+        TTree* rows = f.Get<TTree>("punziResults");
+        TString* preCut = nullptr;
+        TString* binCut = nullptr;
+        Bool_t inclusive;
+        double workingPoint;
+        rows->SetBranchAddress("preCut", &preCut);
+        rows->SetBranchAddress("binCut", &binCut);
+        rows->SetBranchAddress("inclusive", &inclusive);
+        rows->SetBranchAddress("workingPoint", &workingPoint);
+        TString inclusiveCut, bins;
+        for (Long64_t e = 0; e < rows->GetEntries(); ++e) {
+            rows->GetEntry(e);
+            if (inclusive) inclusiveCut = *preCut;
+            else bins += Form("%s((%s) && (Prediction > %g))", bins.IsNull() ? "" : " || ", binCut->Data(), workingPoint);
         }
+        samples.push_back({f.Get<TObjString>("metadata/data_file")->GetString(), Form("(%s) && (%s)", inclusiveCut.Data(), bins.Data())});
     }
-    if (addPbPb18) {
-        if (TREE == "ntmix") {
-            chain.Add("/eos/user/h/hmarques/RUN3_Data_MC_sharing/X3872/legacy_run2/REflated/flat_ntmix_PbPb18_DATA.root");
-        }
-    }
-    if (!isRun3PbPb && !addPbPb18) { // ppRef data
-        if (TREE == "ntmix"){     chain.Add("/eos/user/h/hmarques/RUN3_Data_MC_sharing/X3872/ppRef24/flat_ntmix_ppRef_DATA.root");}
-        else if (TREE == "ntKp") {  chain.Add("./../../RUN3_Data_MC_sharing/Bmesons/ppRef/flat_ntKp_ppRef_DATA.root");}
-        else if (TREE == "ntphi"){  chain.Add("./../../RUN3_Data_MC_sharing/Bmesons/ppRef/flat_ntphi_ppRef_DATA.root");}
-        else if (TREE == "ntKstar"){chain.Add("./../../RUN3_Data_MC_sharing/Bmesons/ppRef/flat_ntKstar_ppRef_DATA.root");}
-    }
+    const TString dataTree = TREE.BeginsWith("ntmix") ? "ntmix" : TREE;
 
     // Create a canvas to draw the histogram
     TCanvas *canvas = new TCanvas("canvas", "Bmass Distribution", 600, 600);
@@ -58,33 +54,12 @@ void plot_Data(TString TREE ="ntmix", TString systemNAME = "PbPb"){
     // Define histogram parameters
     double hist_Xlow = 5;     // Minimum Bmass
     double hist_Xhigh = 6;  // Maximum Bmass
-    if (TREE == "ntmix"){hist_Xlow = 3.6; hist_Xhigh = 4.0;}
+    if (TREE.BeginsWith("ntmix")){hist_Xlow = 3.6; hist_Xhigh = 4.0;}
     int nbinsmasshisto = 40;    
     double bin_length_MEV = (hist_Xhigh - hist_Xlow)*1000 / nbinsmasshisto;
 
-    TString SELECTIONcuts = "1";
-
-    if (TREE == "ntmix") {
-        if (isRun3PbPb) {
-            SELECTIONcuts = "abs(By) < 1.2 && Bpt > 10 && BQvalue < 0.15 && CentBin > 15 && Btrk1dR < .25 && Btrk2dR < .25 && BtrkPtimb > 0.15";
-        } else if (systemNAME.Contains("PbPb18")) {
-            SELECTIONcuts = "abs(By) < 1.2 && Bpt > 10 && BQvalue < 0.15 && CentBin > 20 && Btrk1dR < .25 && Btrk2dR < .25 && BtrkPtimb > 0.15";  
-        } else {
-            SELECTIONcuts = "(Bpt > 15 && Bpt < 50) && (abs(By) < 2.4) && (BQvalue < 0.15) ";
-            //SELECTIONcuts = "(Bpt > 7.5 && Bpt < 50) && Prediction > 0.58 && BQvalue < 0.15 ";
-        }
-    }
-
-    else if (TREE != "ntmix"){ SELECTIONcuts = "Bnorm_svpvDistance_2D > 4 && Bpt > 7.5"; } // Bnorm_svpvDistance_2D > 4 && Bpt > 7.5 && BtrkPtimb < 0.2 Bnorm_svpvDistance_2D > 4 &&
-
-    //KSTAR_MASS 0.89594
-
-    //SELECTIONcuts = "1";
-    cout << "Applying selection cuts: " << SELECTIONcuts.Data() << std::endl;
-    //std::cout << "DATA entries (after cuts): " << chain.GetEntries(SELECTIONcuts.Data()) << std::endl;
-
     TString Xlabel;
-    if (TREE == "ntmix")       {Xlabel = "m_{J/#Psi #pi^{+} #pi^{-}} (GeV)";} 
+    if (TREE.BeginsWith("ntmix")) {Xlabel = "m_{J/#Psi #pi^{+} #pi^{-}} (GeV)";} 
     else if (TREE == "ntphi")  {Xlabel = "m_{J/#Psi K^{+} K^{-}} (GeV)";    }
     else if (TREE == "ntKp")   {Xlabel = "m_{J/#Psi K^{+}} (GeV)";          }
     else if (TREE == "ntKstar"){Xlabel = "m_{J/#Psi K^{+} #pi^{-}} (GeV)";  }
@@ -92,7 +67,13 @@ void plot_Data(TString TREE ="ntmix", TString systemNAME = "PbPb"){
     // Create an histogram for Bmass
     TH1F *hist_Bmass = new TH1F("hist_Bmass", Form("; %s ; Entries / %.1f MeV", Xlabel.Data(), bin_length_MEV), nbinsmasshisto, hist_Xlow, hist_Xhigh);
 
-    chain.Draw("Bmass >> hist_Bmass", Form("%s ",SELECTIONcuts.Data()));
+    for (const Sample& sample : samples) {
+        TFile scored(sample.file);
+        scored.Get<TTree>(dataTree)->Draw(Form("Bmass >> h_file(%d, %g, %g)", nbinsmasshisto, hist_Xlow, hist_Xhigh), sample.cut, "goff");
+        TH1* h_file = scored.Get<TH1>("h_file");
+        cout << sample.file << "\n  cut: " << sample.cut << "\n  entries: " << h_file->GetEntries() << std::endl;
+        hist_Bmass->Add(h_file);
+    }
     // Customize the histogram
     hist_Bmass->SetLineColor(kBlack);
     hist_Bmass->SetLineWidth(1);
@@ -111,7 +92,7 @@ void plot_Data(TString TREE ="ntmix", TString systemNAME = "PbPb"){
 	sys_entries->SetLineWidth(2);
 	sys_entries->Draw();
 
-    if (true && TREE == "ntmix") {
+    if (TREE.BeginsWith("ntmix")) {
         const double yMin = 0.0;
         const double yMax = hist_Bmass->GetMaximum() * 1.02;
 

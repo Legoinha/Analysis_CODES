@@ -124,5 +124,6 @@ with `TMVA_decorrelation.h`.
 
 ## Threshold optimization
 
-From `selectionER/`: `root -l -b -q 'optimalCUT_X_punzi.C("ntKp/PbPb23","tmva","auc")'`, results in
+From `selectionER/`: `root -l -b -q 'optimalCUT_X_punzi.C("ntKp/PbPb23", "<DATA>", "<MC>", "<pre-cut>", "tmva_auc")'`,
+results in
 `optimalCUT/ntKp/PbPb23/tmva_auc/`.

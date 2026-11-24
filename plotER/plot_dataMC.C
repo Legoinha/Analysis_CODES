@@ -1,4 +1,5 @@
 #include <TFile.h>
+#include <TMath.h>
 #include <TTree.h>
 #include <TChain.h>
 #include <TCanvas.h>
@@ -17,8 +18,9 @@
 //// TO RUN
 
 // root -l -b -q 'plot_dataMC.C("ntmix_X3872","ppRef")'
+// root -l -b -q 'plot_dataMC.C("ntmix_X3872","ppRef","pThatXmult")'   // MC weight: pThatreweight (default), pThatXcent, pThatXmult
+// Plots go to ./presel_STUDY_vars/<tree>/<system>/
 // root -l -b -q 'plot_dataMC.C("ntmix_X3872","PbPb23")'
-// root -l -b -q 'plot_dataMC.C("ntmix_X3872","PbPb18")'
 // root -l -b -q 'plot_dataMC.C("ntKp","PbPb23")'    // B+
 // root -l -b -q 'plot_dataMC.C("ntKstar","PbPb23")' // B0
 // root -l -b -q 'plot_dataMC.C("ntphi","PbPb23")'   // Bs
@@ -44,15 +46,8 @@ bool hasVariableForDraw(TTree *tree, TString var)
     return false;
 }
 
-TString mcSelection(TTree *tree, const TString &selection)
+void plot_dataMC(TString TREE ="ntmix_X3872", TString systemNAME = "ppRef", TString MCWEIGHT = "pThatreweight")
 {
-    if (!tree->GetBranch("pThatreweight")) return selection;
-    return Form("(%s) * pThatreweight", selection.Data());
-}
-
-void plot_dataMC(TString TREE ="ntmix_X3872", TString systemNAME = "ppRef")
-{
-    gSystem->Exec("mkdir -p ./presel_STUDY_vars/");
 
     //VARIABLES
     //VARIABLES
@@ -64,6 +59,8 @@ void plot_dataMC(TString TREE ="ntmix_X3872", TString systemNAME = "ppRef")
     };
     const PlotVariable variables[] = {
         {"nChargedTracks",             0.0, 10000.0},
+        {"Bdr3_mult",                  0.0, 20.0},   // tracks within dR < 0.3 of the candidate
+        {"Bdr5_mult",                  0.0, 20.0},   // tracks within dR < 0.5 of the candidate
         {"CentBin",                    0.0, 100.0},
         {"Bmass",                      3.6,  4.0},
         {"Bpt",                        0.0, 50.0},
@@ -170,25 +167,20 @@ void plot_dataMC(TString TREE ="ntmix_X3872", TString systemNAME = "ppRef")
             sampleTag = "ppRef";
             const TString sampleBase = Form("%s/X3872/%s", sharingDir.Data(), sampleDir.Data());
             path_to_data = Form("%s/flat_ntmix_%s_DATA.root", sampleBase.Data(), sampleTag.Data());
-            path_to_MC = Form("%s/flat_ntmix_%s_MC_X3872.root", sampleBase.Data(), sampleTag.Data());
-            path_to_MC_spec = Form("%s/flat_ntmix_%s_MC_PSI2S.root", sampleBase.Data(), sampleTag.Data());
+            path_to_MC = Form("%s/flat_ntmix_%s_MC_X3872_private.root", sampleBase.Data(), sampleTag.Data());
+            path_to_MC_spec = Form("%s/flat_ntmix_%s_MC_PSI2S_private.root", sampleBase.Data(), sampleTag.Data());
         } else if (systemNAME == "PbPb23") {
             const TString sampleBase = Form("%s/X3872/PbPb23", sharingDir.Data());
             path_to_data = sampleBase + "/flat_ntmix_PbPb23_DATA.root";
-            path_to_MC = sampleBase + "/flat_ntmix_PbPb23_MC_X3872.root";
-            path_to_MC_spec = sampleBase + "/flat_ntmix_PbPb23_MC_PSI2S.root";
-        } else if (systemNAME == "PbPb18") {
-            const TString sampleBase = Form("%s/X3872/legacy_run2/REflated", sharingDir.Data());
-            path_to_data = sampleBase + "/flat_ntmix_PbPb18_DATA.root";
-            path_to_MC = sampleBase + "/flat_ntmix_PbPb18_MC_X3872.root";
-            path_to_MC_spec = sampleBase + "/flat_ntmix_PbPb18_MC_PSI2S.root";
+            path_to_MC = sampleBase + "/flat_ntmix_PbPb23_MC_X3872_official.root";
+            path_to_MC_spec = sampleBase + "/flat_ntmix_PbPb23_MC_PSI2S_official.root";
         } else if (systemNAME == "PbPb24") {
             sampleDir = systemNAME;
             sampleTag = systemNAME;
             const TString sampleBase = Form("%s/X3872/%s", sharingDir.Data(), sampleDir.Data());
             path_to_data = Form("%s/flat_ntmix_%s_DATA.root", sampleBase.Data(), sampleTag.Data());
-            path_to_MC = Form("%s/flat_ntmix_%s_MC_X3872.root", sampleBase.Data(), sampleTag.Data());
-            path_to_MC_spec = Form("%s/flat_ntmix_%s_MC_PSI2S.root", sampleBase.Data(), sampleTag.Data());
+            path_to_MC = Form("%s/flat_ntmix_%s_MC_X3872_private.root", sampleBase.Data(), sampleTag.Data());
+            path_to_MC_spec = Form("%s/flat_ntmix_%s_MC_PSI2S_private.root", sampleBase.Data(), sampleTag.Data());
         } else {
             std::cerr << "[plot_dataMC] Unsupported X(3872) system: " << systemNAME << std::endl;
             return;
@@ -200,6 +192,10 @@ void plot_dataMC(TString TREE ="ntmix_X3872", TString systemNAME = "ppRef")
         path_to_MC = Form("%s/flat_%s_%s_MC.root", sampleBase.Data(), TREE.Data(), systemNAME.Data());
     } 
 
+    const TString outDir = Form("./presel_STUDY_vars/%s/%s", dataTreeName.Data(), systemNAME.Data());
+    gSystem->Exec("mkdir -p " + outDir);
+
+    std::cout << "[plot_dataMC] MC weight: " << MCWEIGHT << std::endl;
     std::cout << "[plot_dataMC] DATA: " << path_to_data << " (" << dataTreeName << ")" << std::endl;
     std::cout << "[plot_dataMC] MC:   " << path_to_MC << " (" << mcTreeName << ")" << std::endl;
     if (!path_to_MC_spec.IsNull()) {
@@ -210,6 +206,11 @@ void plot_dataMC(TString TREE ="ntmix_X3872", TString systemNAME = "ppRef")
     chain.Add(path_to_data.Data());
     TFile *file_MC = TFile::Open(path_to_MC.Data(), "READ");
     file_MC->GetObject(mcTreeName.Data(), tree_MC);
+    // the MC weight must be a branch of the flat MC (pThatreweight): a product weight (pThatXmult, ...) is not one
+    if (!tree_MC->GetBranch(MCWEIGHT)) {
+        std::cerr << "[plot_dataMC] WARNING: MC weight " << MCWEIGHT << " is not an MC branch, nothing plotted\n";
+        return;
+    }
     TFile *file_MC_spec = nullptr;
     if (!path_to_MC_spec.IsNull()) {
         file_MC_spec = TFile::Open(path_to_MC_spec.Data(), "READ");
@@ -227,8 +228,11 @@ void plot_dataMC(TString TREE ="ntmix_X3872", TString systemNAME = "ppRef")
     int nVars = sizeof(variables)/sizeof(variables[0]);
     for (int i = 0; i < nVars; ++i){
         TString var = variables[i].expression;
-        if (!hasVariableForDraw(&chain, var) || !hasVariableForDraw(tree_MC, var) ||
-            (tree_MC_spec && !hasVariableForDraw(tree_MC_spec, var))) {
+        // Each sample is drawn only when it has the variable; the plot is skipped only when none has it.
+        const bool drawData = hasVariableForDraw(&chain, var);
+        const bool drawMC = hasVariableForDraw(tree_MC, var);
+        TTree *specTree = hasVariableForDraw(tree_MC_spec, var) ? tree_MC_spec : nullptr;
+        if (!drawData && !drawMC && !specTree) {
             std::cout << "[plot_dataMC] Skipping missing variable: " << var << std::endl;
             continue;
         }
@@ -244,6 +248,8 @@ void plot_dataMC(TString TREE ="ntmix_X3872", TString systemNAME = "ppRef")
         int nbinsVARhistos = 100;
         double hist_Xhigh      = variables[i].xmax;
         double hist_Xlow       = variables[i].xmin;
+        if (var == "nChargedTracks" && systemNAME == "ppRef") hist_Xhigh = 200.0;
+        if (var.EndsWith("_mult")) nbinsVARhistos = TMath::Nint(hist_Xhigh - hist_Xlow);  // one bin per track
         if (var == "Bmass") {
             if (TREE == "ntmix_X3872") {hist_Xlow = 3.6; hist_Xhigh = 4.0;}
             else {hist_Xlow = 5.05; hist_Xhigh = 5.8;}
@@ -271,22 +277,14 @@ void plot_dataMC(TString TREE ="ntmix_X3872", TString systemNAME = "ppRef")
 
         TString ANYsel = "1";
         TString ANA_region = "Bpt > 7.5 && Bpt < 50";
-        if (TREE == "ntmix_X3872" && (systemNAME == "ppRef")) {
-            ANA_region = "(Bpt > 7.5 && Bpt < 50) && "
-                         "Btrk1dR < 0.5 && Btrk2dR < 0.5 &&  "
-                         "BLxy*(Bmass/Bpt) < 0.05"; // enforce prompt component
-        }
+        if (TREE == "ntmix_X3872") ANA_region += " && BQvalue < 0.2";  // not applied in flatER
         if (TREE == "ntmix_X3872" && systemNAME == "PbPb23") {
             ANA_region = "(Bpt > 15 && Bpt < 50) && (abs(By) < 2.4) && "
                          "(BQvalue < 0.15) && (Bchi2Prob > 0.05)";
         }
-        else if (TREE == "ntmix_X3872" && systemNAME == "PbPb18") {
-            ANA_region = "(Bpt > 15 && Bpt < 50) && (abs(By) < 2.4) && "
-                         "(BQvalue < 0.15) && (Bchi2Prob > 0.1)";
-        }
         const TString mcCut = Form("%s && %s", ANYsel.Data(), ANA_region.Data());
-        tree_MC->Draw(Form("%s >> hist_SIG", var.Data()), mcSelection(tree_MC, mcCut));
-        chain.Draw(Form("%s >> hist_BKG", var.Data()), Form(" %s && %s && %s", sideband.Data(), ANYsel.Data(), ANA_region.Data()));
+        if (drawMC) tree_MC->Draw(Form("%s >> hist_SIG", var.Data()), Form("(%s) * %s", mcCut.Data(), MCWEIGHT.Data()));
+        if (drawData) chain.Draw(Form("%s >> hist_BKG", var.Data()), Form(" %s && %s && %s", sideband.Data(), ANYsel.Data(), ANA_region.Data()));
         const double selectedSignalEntries = hist_SIG->GetEntries();
         const double selectedDataEntries = hist_BKG->GetEntries();
 
@@ -300,9 +298,8 @@ void plot_dataMC(TString TREE ="ntmix_X3872", TString systemNAME = "ppRef")
         if (hist_SIG->Integral() > 0) hist_SIG->Scale(1.0 / hist_SIG->Integral(""));
         hist_SIG->SetMinimum(0.0);
 
-        if (tree_MC_spec) {
-            tree_MC_spec->Draw(Form("%s >> hist_spec", var.Data()),
-                               mcSelection(tree_MC_spec, mcCut));
+        if (specTree) {
+            specTree->Draw(Form("%s >> hist_spec", var.Data()), Form("(%s) * %s", mcCut.Data(), MCWEIGHT.Data()));
             hist_spec->SetLineWidth(3);
             hist_spec->SetFillStyle(0);
             if (hist_spec->Integral() > 0) hist_spec->Scale(1.0 / hist_spec->Integral(""));
@@ -318,17 +315,17 @@ void plot_dataMC(TString TREE ="ntmix_X3872", TString systemNAME = "ppRef")
 
         if(1){// set the y-axis maximum if needed
             Double_t max_val = TMath::Max(hist_BKG->GetMaximum(), hist_SIG->GetMaximum()) * 1.1;
-            if (tree_MC_spec) max_val = TMath::Max(max_val, hist_spec->GetMaximum() * 1.1);
+            if (specTree) max_val = TMath::Max(max_val, hist_spec->GetMaximum() * 1.1);
             hist_SIG->SetMaximum(max_val * 1.1);    // Increase the max range to give some space
             hist_BKG->SetMaximum(max_val * 1.1);
-            if (tree_MC_spec) hist_spec->SetMaximum(max_val * 1.1);
+            if (specTree) hist_spec->SetMaximum(max_val * 1.1);
         }
         // Customize the Histograms
 
         // Draw the histograms (background first, signal on top)
-        hist_BKG->Draw("HIST");
-        hist_SIG->Draw("HIST SAME");
-        if (tree_MC_spec) hist_spec->Draw("HIST SAME");
+        hist_BKG->Draw("HIST");  // also the frame when data lacks the variable (then empty)
+        if (drawMC) hist_SIG->Draw("HIST SAME");
+        if (specTree) hist_spec->Draw("HIST SAME");
         gPad->Update();
 
         // Add legend instead of stats boxes
@@ -350,18 +347,20 @@ void plot_dataMC(TString TREE ="ntmix_X3872", TString systemNAME = "ppRef")
         leg->SetFillStyle(0);
         leg->SetTextSize(0.035);
         leg->SetHeader(Form("#bf{%s}, %s", systemNAME.Data(), ANYsel.Data()));
-        if (TREE == "ntmix_X3872" && var == "Bmass") {
+        if (!drawMC) {}
+        else if (TREE == "ntmix_X3872" && var == "Bmass") {
             leg->AddEntry(hist_SIG, Form("X(3872) MC, N_{sig} = %.0f", selectedSignalEntries), "l");
         }
         else if (TREE == "ntmix_X3872") leg->AddEntry(hist_SIG, "X(3872) MC", "l");
         else leg->AddEntry(hist_SIG, Form("%s MC", getPlotParticleLabel(TREE).Data()), "l");
-        if (tree_MC_spec) {
+        if (specTree) {
             if (var == "Bmass") {
                 leg->AddEntry(hist_spec, Form("#Psi(2S) MC, N_{sig} = %.0f", hist_spec->GetEntries()), "l");
             }
             else leg->AddEntry(hist_spec, "#Psi(2S) MC", "l");
         }
-        if (var == "Bmass") {
+        if (!drawData) {}
+        else if (var == "Bmass") {
             leg->AddEntry(hist_BKG, Form("Data sideband, N_{data} = %.0f", selectedDataEntries), "f");
         }
         else leg->AddEntry(hist_BKG, "Data sideband", "f");
@@ -370,7 +369,7 @@ void plot_dataMC(TString TREE ="ntmix_X3872", TString systemNAME = "ppRef")
         leg->Draw();
 
         // Save the canvas as an image
-        canvas->SaveAs(Form("./presel_STUDY_vars/%s_%s_%s.pdf", TREE.Data(), systemNAME.Data() , var.Data()));
+        canvas->SaveAs(Form("%s/%s_%s_%s.pdf", outDir.Data(), TREE.Data(), systemNAME.Data() , var.Data()));
 
         // Clean up
         delete hist_SIG;

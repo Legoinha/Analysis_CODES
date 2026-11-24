@@ -1,72 +1,65 @@
 #!/usr/bin/env python3
-"""Feature selection for the classifiers of every case (ML_selection/settings.py).
+"""Feature study for the classifiers of every case (ML_selection/settings.py): fixed input sets, each with
+its trimmed version.
 
 A study is one method (xgb, nn, tmva) on one case "<tree>/<year>" (ntmix/PbPb23, ntKp/ppRef, ...). The
-central figure of merit (CENTRAL_FOM = auc, or --fom: auc, sigeff, pauc or punzi) tunes every candidate
-and chooses every forward step; all four FOMs are recorded for every model and replayed afterwards. The
-studies live in ML_selection/feature_study/<tree>/<year>/<method>/ (--study-dir for another folder);
-with ML_VARIANT=<variant> (methods/ML_common/ml_samples.py) a test variant's studies live in
-<tree>/<year>_<variant>/ and read the skims of skims/<tree>/<year>_<variant>/.
+central figure of merit (CENTRAL_FOM = auc, or --fom: auc, sigeff, pauc or punzi) tunes every candidate; all
+four FOMs are recorded for every model. The studies live in ML_selection/feature_study/<tree>/<year>/<method>/
+(--study-dir for another folder); with ML_VARIANT=<variant> (methods/ML_common/ml_samples.py) a test
+variant's studies live in <tree>/<year>_<variant>/ and read the skims of skims/<tree>/<year>_<variant>/.
 
 A candidate is one set of inputs, tuned by N_JOBS condor jobs of N_TRIALS Optuna trials each (a
 TMVA job is one random draw from the RANDOM_* ranges of TMVA_config.h, with every tree count
-evaluated). Its best passing trial is refitted once, and ml_fom.study_metrics measures the refit
-from its scores file, with the importance of every input (XGB: mean |SHAP|, NN and TMVA: the
-validation AUC drop when the input is shuffled).
+evaluated). Its best passing trial (an NN or XGB trial must also not sculpt the mass, NN_optuna.py and
+XGB_optuna.py) is refitted
+once as settings.K_FOLDS fold models, and ml_fom.study_metrics measures the refit from its scores file, with
+the importance of every input (XGB: mean |SHAP|, NN and TMVA: the validation AUC drop when the input is
+shuffled). The NN trains with the mass penalty (settings.DISCO_LAMBDAS, its lambda scanned), XGBoost without.
 
-fullPOOL, the tentative selections
-  all          every feature of the pool of the tree at once; the production inputs (settings.FEATURES
-  production   of the tree, raw) are trained alongside as the reference, unless they are fullPOOL/all
-               itself (the same inputs, raw for the method): then fullPOOL/all is the reference
-  trimmed      the inputs of all in decreasing importance up to the one that reaches
-               IMPORTANCE_CUMULATIVE of it; comparison.json and comparison.pdf compare it with all
-Forward selection (settings.FORWARD_SELECTION of the tree; off for the B mesons)
-  step 0       the ANCHOR_SIZE most important inputs of all
-  step k       the step k-1 winner plus each remaining pool feature, one candidate each, up to
-               MAX_ADDED steps. The winner has the highest validation central FOM among
-               the candidates whose refit passes the overtraining test and does not sculpt the mass
-               (R_gap within SCULPT_SIGMA of 1); its gain over the previous winner is a paired
-               bootstrap on the shared validation candidates.
-  plateau      the first step whose gain is below GAIN_SIGMA sigma and stays so for PATIENCE steps
-  recommended  the smallest path set within WITHIN_SIGMA paired sigma of the best path set
-  replay       for each FOM: the step winners it would have chosen, its plateau and recommended set
-Final (settings.FINAL_CHECK of the tree; off for the B mesons): the last selection (recommended, or
-trimmed without the forward selection or when no step-0 candidate passes) with the other decorrelation
-setting. settings.DECORRELATE picks the baseline
-per tree and method: the NN trains on the _dc features (with raw inputs it learns the mass from the
-track pT and dR) and ends with the raw check (final/no_decorrelation); XGB and TMVA train on the raw
-features and end with the decorrelated one (final/decorrelation).
+fullPOOL, the candidates
+  all              every feature of the pool of the case at once
+  production       the production inputs (settings.FEATURES of the case), the reference, unless they are the
+                   inputs of all (not in a pT-bin study)
+  <set>            every fixed input set of the case (settings.FEATURE_SETS of the tree, or the case's sets)
+  <name>/trimmed   for each of them once its refit is measured: its inputs in decreasing importance up to the
+                   one that reaches IMPORTANCE_CUMULATIVE of it (none when that keeps every input);
+                   comparison.json and comparison.pdf compare it with the full set (advance and run
+                   --no-trim: no trimmed versions; existing ones are left as they are and not advanced)
+pT bins (--ml-pt-bins 10,15,25,50 when a study starts, kept in <method>/pt_bins.json): one study per bin
+in <method>/pt<low>to<high>/, everything above with only the candidates of the bin, [low, high) in Bpt
+(signal MC, DATA of the training, of the Punzi sidebands and of the sculpting check, spectators), and
+without the production reference. The jobs of all bins of a study go into one cluster per pass.
 
-When the setup changes (pool, production inputs, decorrelation, budget, forward selection, pre-cut,
-skims, training sidebands, overtraining test), a study removes its jobs and results and starts again. A change of the
-trimming rule alone keeps fullPOOL/all and fullPOOL/production: when the trimmed inputs change,
-fullPOOL/trimmed, the forward path, the final check and the summary start again. A change of the FOM settings or of SCULPT_SIGMA only measures its candidates again from
-their stored scores and closes the steps again.
+When the setup changes (pool, sets, production inputs, folds, mass penalty, budget, pre-cut, skims, training
+sidebands, overtraining test), a study removes its jobs and results and starts again. A change of the trimming
+rule alone keeps the full sets: every <name>/trimmed whose inputs change starts again. A change of the FOM
+settings or of SCULPT_SIGMA only measures the candidates again from their stored scores.
 
-Layout: feature_study/<tree>/<year>/<method>/
+Layout: feature_study/<tree>/<year>/<method>/ (pT bins: pt_bins.json, and all of it in pt<low>to<high>/)
   study.json                  settings
-  fullPOOL/{all,trimmed,production}/   candidates: candidate.json, scan/, best.json, refit/, metrics.json
-                              refit/: model, training_report.root, scores.root, the trainer's plots
-                              (ROC, scores, importance, history), sculpting.pdf, mass_punzi_cut.pdf, punzi.pdf
-  fullPOOL/trimmed/comparison.json, comparison.pdf
-  step_<k>/<name>/, step_<k>/result.json      the forward path: candidates, ranking, winner, gains
-  final/decorrelation/        (final/no_decorrelation/ when DECORRELATE is True for the method)
-  summary.json, summary.pdf   selections, references, forward path and replay
+  fullPOOL/<name>/            a candidate: candidate.json, scan/, best.json, refit/, metrics.json
+                              refit/: the fold models, training_report.root, scores.root, the trainer's plots
+                              (ROC, scores, importance, history), sculpting.pdf, mass_punzi_cut.pdf,
+                              mass_punzi_cut_1percent_cut.pdf, punzi.pdf, pt_dependence.pdf
+  fullPOOL/<name>/trimmed/    its trimmed version, the same, with comparison.json and comparison.pdf
+  summary.json, summary.pdf   every candidate and its trimmed version side by side
 
 Usage, in the LCG view, from ML_selection/scripts/. --method, --tree and --year narrow a command to
 some of the studies (every method of every case by default); --campaign FILE takes them from a file
 ("method tree/year" per line). --fom auc|sigeff|pauc|punzi picks the central FOM (default CENTRAL_FOM);
 a study keeps the FOM it was started with.
-  ./feature_study.py advance   [--method xgb] [--tree ntKp] [--year PbPb23] [--dry-run]   one pass: collect, submit
-  ./feature_study.py run       [--tree ntKp] [--dry-run]   in tmux: a pass every POLL_MINUTES
+  ./feature_study.py advance   [--method xgb] [--tree ntKp] [--year PbPb23] [--ml-pt-bins 10,15,25,50] [--dry-run]
+                               one pass: collect, submit
+  ./feature_study.py run       [--tree ntKp] [--ml-pt-bins 10,15,25,50] [--no-trim] [--dry-run]   in tmux: a pass every POLL_MINUTES
   ./feature_study.py status    [--method xgb] [--year PbPb23]
   ./feature_study.py candidate --method xgb --tree ntmix --year PbPb18 --features BtrkLeadPt,BtrkMaxdR [--condor]
                                one candidate outside any study, in feature_study/<tree>/<year>/local/
+                               (with --ml-pt-bins one per bin, in local/<method>/pt<low>to<high>/)
                                (locally with --jobs 2 --trials 3 by default; --close-scan: stop waiting
                                for scan jobs)
-  ./feature_study.py replay    [--method xgb] [--tree ntmix]            summary.json, printed
   ./feature_study.py replot    [--method xgb] [--tree ntmix]            redraw all plots from stored results
-  ./feature_study.py adopt     --method xgb --tree ntKp --year PbPb23 --selection trimmed   FEATURES of the tree in settings.py
+  ./feature_study.py adopt     --method xgb --tree ntKp --year PbPb23 --selection qtrack/trimmed
+                               the inputs of a fullPOOL candidate become the FEATURES of the tree in settings.py
   ./feature_study.py compact   [--tree ntmix]   per-job scan results into scan/trials.json, job logs removed
                                (done automatically after every measurement)
 --study-dir NAME works on ML_selection/NAME instead of feature_study (a round kept for reference); it
@@ -91,7 +84,6 @@ import uproot
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from matplotlib.backends.backend_pdf import PdfPages
 
 # ML_selection/, with condor paths in the /eos/user/<initial>/<user> form, like the other submit files.
 SELECTION_DIR = Path(re.sub(r"^/eos/home-(\w)/", r"/eos/user/\1/", str(Path(__file__).resolve().parents[1])))
@@ -106,24 +98,15 @@ from ml_samples import settings
 # Settings
 # =============================================================================
 
-# The pool, the production inputs, the forward selection and the decorrelation of each tree are in
-# settings.py (POOL, FEATURES, FORWARD_SELECTION, DECORRELATE).
+# The pool, the production inputs and the sets of each tree are in settings.py (POOL, FEATURES,
+# FEATURE_SETS, or the case's own), with the folds, the mass penalty and SCULPT_SIGMA.
 CENTRAL_FOM = "auc"            # default of --fom: auc, sigeff, pauc or punzi (ml_fom.FOMS)
-IMPORTANCE_CUMULATIVE = 0.90 # fullPOOL/trimmed: the inputs of fullPOOL/all in decreasing importance up to
-                             # the one reaching 90% of it
-ANCHOR_SIZE = 2              # forward selection: from the ANCHOR_SIZE most important inputs of
-                             # fullPOOL/all, one input more per step
-MAX_ADDED = 6                # hard cap on the steps (inputs added one at a time) after the anchor
+IMPORTANCE_CUMULATIVE = 0.90 # <name>/trimmed: the inputs of <name> in decreasing importance up to the one
+                             # reaching 90% of it
+TRIM = True                  # <name>/trimmed candidates; --no-trim (advance, run) turns them off
 N_JOBS = 100                 # scan jobs per candidate
 N_TRIALS = 1                 # Optuna trials per job (xgb, nn): 100 jobs x 1 trial, 100 independent
                              # random draws per candidate, like TMVA
-GAIN_SIGMA = 2.0             # a step is significant when its paired gain is >= GAIN_SIGMA sigma
-PATIENCE = 2                 # non-significant steps in a row that make the plateau
-WITHIN_SIGMA = 1.0           # recommended: smallest path set within this many paired sigma of the best
-SCULPT_SIGMA = 3.0           # a candidate can win a step only if its R_gap (ml_fom.sculpting, working
-                             # point) is within this many sigma of 1: a model that learns the mass
-                             # changes the background next to the peak (R in the Punzi sidebands
-                             # holds some real signal and is only reported)
 MEASURE_WORKERS = 8          # candidates measured in parallel when the FOM settings change
 MAX_RESUBMITS = 1            # a job that ends without output is resubmitted this many times
 STALE_HOURS = 72             # a job still without output or end event after this is taken as lost
@@ -132,7 +115,7 @@ STUDY_DIR = SELECTION_DIR / "feature_study"
 CONDOR_SETUP = "module load lxbatch/eossubmit >/dev/null 2>&1; "
 
 COMMON_FILES = [SELECTION_DIR / "methods" / "ML_common" / name
-                for name in ("ml_fom.py", "ml_samples.py", "ml_decorrelation.py", "ml_plots.py")] + [SELECTION_DIR / "settings.py"]
+                for name in ("ml_fom.py", "ml_samples.py", "ml_plots.py")] + [SELECTION_DIR / "settings.py"]
 METHODS = {
     "xgb": {
         "dir": SELECTION_DIR / "methods" / "ML_xgboost", "executable": "run_optuna_batch.sh",
@@ -260,19 +243,18 @@ class Candidate:
         self.path = Path(path)
         self.info = read_json(self.path / "candidate.json")
         self.method, self.sample = self.info["method"], self.info["sample"]
-        self.case = ml_samples.case(self.sample)
+        self.case = ml_samples.case(self.sample, pt_range=self.info.get("pt_range"))
         self.name, self.features = self.info["name"], self.info["features"]
         self.scan_dir = self.path / "scan"
 
     @staticmethod
-    def create(path, method, sample, name, base, decorrelate, role, added=None,
-               jobs=N_JOBS, trials=N_TRIALS, max_signal=None, max_background=None):
+    def create(path, method, sample, name, base, role,
+               jobs=N_JOBS, trials=N_TRIALS, max_signal=None, max_background=None, pt_range=None):
         path = Path(path)
         if not (path / "candidate.json").exists():
             write_json(path / "candidate.json", {
-                "name": name, "method": method, "sample": sample, "role": role, "added": added,
-                "base_features": list(base), "decorrelated": decorrelate,
-                "features": [f + ml_samples.DECORRELATED_SUFFIX for f in base] if decorrelate else list(base),
+                "name": name, "method": method, "sample": sample, "pt_range": pt_range, "role": role,
+                "base_features": list(base), "features": list(base),
                 "fom": CENTRAL_FOM,
                 "jobs": jobs, "trials": trials, "max_signal": max_signal, "max_background": max_background,
                 "created_utc": now(),
@@ -353,7 +335,7 @@ class Candidate:
         refit = self.path / "refit"
         scores = ml_fom.read_scores(refit / "scores.root")
         metrics = ml_fom.study_metrics(scores, self.case)
-        status = "ok" if metrics["validation"]["passed"] else "refit_overtrained"
+        status = "ok" if metrics["overtraining"]["passed"] else "refit_overtrained"
         write_json(self.path / "metrics.json", {**self.record(status, best, totals), "metrics": metrics})
         self.plot(scores, metrics)
         (refit / "tmva_training.root").unlink(missing_ok=True)
@@ -383,43 +365,46 @@ class Candidate:
         (self.scan_dir / "condor.log").unlink(missing_ok=True)
 
     def plot(self, scores, metrics):
-        """refit/sculpting.pdf, mass_punzi_cut.pdf and punzi.pdf (ML_common/ml_plots.py)."""
+        """refit/sculpting.pdf, mass_punzi_cut.pdf, mass_punzi_cut_1percent_cut.pdf, punzi.pdf and pt_dependence.pdf
+        (ML_common/ml_plots.py)."""
         refit = self.path / "refit"
-        ml_plots.sculpting(scores["sculpt"]["bmass"], scores["sculpt"]["score"], metrics["sculpting"],
-                           refit / "sculpting.pdf", "Untrained DATA", self.case)
+        data = scores["sculpt"]["bmass"], scores["sculpt"]["score"]
+        ml_plots.sculpting(*data, metrics["sculpting"], refit / "sculpting.pdf", "DATA, each candidate by the model of its fold", self.case)
         v, wp = metrics["validation"], metrics["working_point"]
-        ml_plots.punzi_mass(*ml_fom.all_data(scores), v["working_point"], refit / "mass_punzi_cut.pdf",
-                            f"DATA at the Punzi-optimal cut (signal eff. {wp['signal_eff']:.3f}, "
-                            f"background eff. {wp['background_eff']:.4f})", self.case)
+        title = (f"DATA at the Punzi-optimal cut (signal eff. {wp['signal_eff']:.3f}, "
+                 f"background eff. {wp['background_eff']:.4f})")
+        ml_plots.punzi_mass(*data, v["working_point"], refit / "mass_punzi_cut.pdf", title, self.case)
+        ml_plots.punzi_mass(*data, v["working_point"], refit / "mass_punzi_cut_1percent_cut.pdf", title, self.case,
+                            ml_plots.fine_variations(data[1], v["working_point"]))
         ml_plots.punzi(scores, metrics["window_background"], v["working_point"], refit / "punzi.pdf",
                        f"Punzi FOM {wp['punzi']:.5f}", self.case)
+        ml_plots.pt_dependence(metrics, refit / "pt_dependence.pdf", f"{self.name}: efficiencies at the working point", self.case)
 
     def record(self, status, best, totals):
         return {"name": self.name, "features": self.features, "base_features": self.info["base_features"],
-                "added": self.info["added"], "status": status, "best": best, "scan": totals, "measured_utc": now()}
+                "status": status, "best": best, "scan": totals, "measured_utc": now()}
+
+    def importance(self):
+        """Importance shares of the refit's inputs, by feature name."""
+        return self.metrics["metrics"]["metadata"]["importance"]
 
     def sculpting_pull(self):
         s = self.metrics["metrics"]["sculpting"]["working_point"]
         return abs(s["R_gap"] - 1.0) / s["R_gap_error"]
 
-    def eligible(self):
-        """Measured, passes the overtraining test, and does not sculpt the mass."""
-        m = self.metrics
-        return m is not None and m["status"] == "ok" and self.sculpting_pull() <= SCULPT_SIGMA
-
-    def value(self, fom):
-        return self.metrics["metrics"]["validation"][fom]
-
-    def error(self, fom):
-        return self.metrics["metrics"]["validation"]["errors"][fom]
+    def sculpts(self):
+        """R_gap at the working point more than SCULPT_SIGMA sigma or SCULPT_MAX_DEVIATION from 1."""
+        r_gap = self.metrics["metrics"]["sculpting"]["working_point"]["R_gap"]
+        return self.sculpting_pull() > settings.SCULPT_SIGMA or abs(r_gap - 1.0) > settings.SCULPT_MAX_DEVIATION
 
     def describe(self):
         m = self.metrics
         if m is not None:
             if m["status"] != "ok":
                 return m["status"]
-            text = f"{CENTRAL_FOM} {self.value(CENTRAL_FOM):.4g} +- {self.error(CENTRAL_FOM):.2g}"
-            return text if self.eligible() else text + f", sculpting (R_gap {self.sculpting_pull():.1f} sigma from 1)"
+            text = f"{CENTRAL_FOM} {m['metrics']['validation'][CENTRAL_FOM]:.4g} +- {m['metrics']['validation']['errors'][CENTRAL_FOM]:.2g}"
+            r_gap = m["metrics"]["sculpting"]["working_point"]["R_gap"]
+            return text + f", sculpting (R_gap {r_gap:.3g}, {self.sculpting_pull():.1f} sigma from 1)" if self.sculpts() else text
         scan = self.scan_status()
         text = f"scan {len(scan['done'])}/{self.info['jobs']}"
         if scan["lost"]:
@@ -454,6 +439,8 @@ def scan_command(cand, seed, local):
         return ["root", "-l", "-b", "-q", call], env
     argv = [script, "--case", cand.sample, "--fom", cand.info["fom"], "--trials", trials, "--seed", seed_text,
             "--features", features, "--summary-path", summary] + m["scan_args"]
+    if cand.info["pt_range"]:
+        argv += ["--pt-range"] + (["{:g}".format(b) for b in cand.info["pt_range"]] if local else ["$(pt_low)", "$(pt_high)"])
     if local and cand.info["max_signal"]:
         argv += ["--max-signal", str(cand.info["max_signal"]), "--max-background", str(cand.info["max_background"])]
     return ([sys.executable] + argv if local else argv), {}
@@ -479,6 +466,8 @@ def refit_command(cand, best, local):
     params = str(cand.scan_dir / best["summary"]) if local else "$(params)"
     argv = [script, "--case", cand.sample, "--fom", cand.info["fom"], "--features", features,
             "--params-json", params, "--output-dir", refit]
+    if cand.info["pt_range"]:
+        argv += ["--pt-range"] + (["{:g}".format(b) for b in cand.info["pt_range"]] if local else ["$(pt_low)", "$(pt_high)"])
     if local and cand.info["max_signal"]:
         argv += ["--max-signal", str(cand.info["max_signal"]), "--max-background", str(cand.info["max_background"])]
     return ([sys.executable] + argv if local else argv), {}
@@ -531,16 +520,19 @@ def submit_scans(folder, jobs, dry_run):
     tag = datetime.now().strftime("%Y%m%d_%H%M%S")
     items = folder / f"scan_{tag}.jobs"
     # features last: condor gives the last variable the rest of the line, commas included.
-    # TMVA jobs have no trials (one random draw each).
+    # TMVA jobs have no trials (one random draw each); pT-bin candidates have their bin edges (two items:
+    # condor splits the items at commas too).
     trials = (lambda c: "") if method == "tmva" else (lambda c: f"{c.info['trials']} ")
-    items.write_text("".join(f"{c.path} {seed} {trials(c)}{','.join(c.features)}\n" for c, seed in jobs))
+    binned = jobs[0][0].info["pt_range"] is not None
+    pt_range = (lambda c: "{:g} {:g} ".format(*c.info["pt_range"])) if binned else (lambda c: "")
+    items.write_text("".join(f"{c.path} {seed} {trials(c)}{pt_range(c)}{','.join(c.features)}\n" for c, seed in jobs))
     argv, env = scan_command(jobs[0][0], 0, local=False)
     m = METHODS[method]
     # The job logs are kept only until the candidate is measured (Candidate.compact_scan). EOS-submit schedds
     # refuse output = /dev/null (every absolute path must be in /eos).
     text = submit_file(method, argv, env, method_inputs(method, m["scan"]), m["summary"].format(seed="$(seed)"),
                        "$(cand_dir)/scan", "condor.log", "logs/scan_$(seed).out", "logs/scan_$(seed).err")
-    text += f"queue cand_dir, seed, {'' if method == 'tmva' else 'trials, '}features from {items}\n"
+    text += f"queue cand_dir, seed, {'' if method == 'tmva' else 'trials, '}{'pt_low, pt_high, ' if binned else ''}features from {items}\n"
     sub = folder / f"scan_{tag}.sub"
     sub.write_text(text)
     print(f"  {len(jobs)} scan jobs: {sub}")
@@ -561,11 +553,13 @@ def submit_refits(folder, refits, dry_run):
     tag = datetime.now().strftime("%Y%m%d_%H%M%S")
     items = folder / f"refit_{tag}.jobs"
     # Every refit gets the summary of its best scan job; NN and XGB read it with --params-json.
-    items.write_text("".join(f"{c.path} {b['summary']} {','.join(c.features)}\n" for c, b in refits))
+    binned = refits[0][0].info["pt_range"] is not None
+    pt_range = (lambda c: "{:g} {:g} ".format(*c.info["pt_range"])) if binned else (lambda c: "")
+    items.write_text("".join(f"{c.path} {b['summary']} {pt_range(c)}{','.join(c.features)}\n" for c, b in refits))
     argv, env = refit_command(refits[0][0], refits[0][1], local=False)
     text = submit_file(method, argv, env, method_inputs(method, m["train"]) + ["scan/$(params)"],
                        "refit", "$(cand_dir)", "refit.log", "logs/refit.out", "logs/refit.err")
-    text += f"queue cand_dir, params, features from {items}\n"
+    text += f"queue cand_dir, params, {'pt_low, pt_high, ' if binned else ''}features from {items}\n"
     sub = folder / f"refit_{tag}.sub"
     sub.write_text(text)
     print(f"  {len(refits)} refits: {sub}")
@@ -581,8 +575,10 @@ def submit_refits(folder, refits, dry_run):
     return len(refits)
 
 
-def progress(candidates, folder, dry_run):
-    """Moves every candidate as far as it can go now; True when all are measured."""
+def progress(candidates, folder, dry_run, pending=None):
+    """Moves every candidate as far as it can go now; True when all are measured. With pending (a pass of a
+    study, with its other pT bins) the jobs are added to pending["scans"] and pending["refits"] and submitted
+    later, together."""
     scans, refits = [], []
     for cand in candidates:
         if cand.metrics is not None:
@@ -607,8 +603,12 @@ def progress(candidates, folder, dry_run):
             refits.append((cand, best))
         elif state == "lost":
             write_json(cand.path / "metrics.json", cand.record("refit_failed", best, totals))
-    submit_scans(folder, scans, dry_run)
-    submit_refits(folder, refits, dry_run)
+    if pending is None:
+        submit_scans(folder, scans, dry_run)
+        submit_refits(folder, refits, dry_run)
+    else:
+        pending["scans"] += scans
+        pending["refits"] += refits
     return all(c.metrics is not None for c in candidates)
 
 
@@ -617,8 +617,8 @@ def progress(candidates, folder, dry_run):
 # =============================================================================
 
 def trim(importance):
-    """The inputs kept from fullPOOL/all: in decreasing importance up to the one that brings the
-    cumulative share to IMPORTANCE_CUMULATIVE."""
+    """The inputs kept by trimming a set: in decreasing importance up to the one that brings the cumulative
+    share to IMPORTANCE_CUMULATIVE."""
     kept, cumulative = [], 0.0
     for name, share in sorted(importance.items(), key=lambda item: -item[1]):
         kept.append(name)
@@ -639,16 +639,16 @@ def remove_jobs(paths):
 def brief(cand):
     """The numbers of one candidate that the comparisons and summaries show."""
     m = cand.metrics
-    entry = {"path": str(cand.path), "features": cand.info["base_features"], "decorrelated": cand.info["decorrelated"],
-             "status": m["status"]}
+    entry = {"path": str(cand.path), "features": cand.info["base_features"], "status": m["status"]}
     if "metrics" in m:
-        v = m["metrics"]["validation"]
+        v, o = m["metrics"]["validation"], m["metrics"]["overtraining"]
         entry.update({
-            "validation": {f: v[f] for f in ml_fom.FOMS}, "errors": v["errors"], "auc_gap": v["auc_gap"],
-            "ks_pvalues": [v["ks_signal_pvalue"], v["ks_background_pvalue"]], "passed": v["passed"],
+            "validation": {f: v[f] for f in ml_fom.FOMS}, "errors": v["errors"], "auc_gap": o["auc_gap"],
+            "ks_pvalues": [o["ks_signal_pvalue"], o["ks_background_pvalue"]], "passed": o["passed"],
             "test_auc": m["metrics"]["test"]["auc"], "working_point": m["metrics"]["working_point"],
             "sculpting": m["metrics"]["sculpting"]["working_point"],
             "spectators": {k: s["efficiency"] for k, s in m["metrics"]["spectators"].items()},
+            "pt_dependence": m["metrics"]["pt_dependence"],
             "importance": m["metrics"]["metadata"]["importance"],
             "importance_method": m["metrics"]["metadata"]["importance_method"],
         })
@@ -656,13 +656,16 @@ def brief(cand):
 
 
 class Study:
-    def __init__(self, method, sample):
+    def __init__(self, method, sample, pt_range=None):
+        """A study of one method and case; with pt_range, the study of that pT bin, in <method>/<pt_label>/."""
         self.method, self.sample = method, sample
-        self.case = ml_samples.case(sample)
+        self.case = ml_samples.case(sample, pt_range=pt_range)
         variant = f"_{ml_samples.VARIANT}" if ml_samples.VARIANT else ""
-        self.path = STUDY_DIR / self.case["tree"] / (self.case["year"] + variant) / method
+        self.folder = STUDY_DIR / self.case["tree"] / (self.case["year"] + variant) / method
+        self.path = self.folder / self.case["pt_label"]
         self.settings = read_json(self.path / "study.json")
         self._paired = None
+        self.pending = None   # the pT bins of a study: their jobs, submitted together (advance_all)
         if self.settings is not None and self.settings["central_fom"] != CENTRAL_FOM:
             sys.exit(f"{self.path} is a {self.settings['central_fom']} study: use --fom {self.settings['central_fom']}")
 
@@ -672,29 +675,36 @@ class Study:
         with uproot.open(ml_samples.XROOTD + c["inputs"]["data"]["skim"]) as skim:
             pre_cut, created = str(skim["metadata/pre_cut"]), str(skim["metadata/created_utc"])
         return to_json({
-            "pool": c["pool"], "production_features": c["features"], "decorrelate": c["decorrelate"][self.method],
-            "jobs": N_JOBS, "trials": N_TRIALS, "forward_selection": c["forward_selection"], "anchor_size": ANCHOR_SIZE,
-            "max_added": MAX_ADDED, "importance_cumulative": IMPORTANCE_CUMULATIVE,
+            "pool": c["pool"], "k_folds": settings.K_FOLDS,
+            # The mass penalty of the NN (lambdas scanned, batch), and the sculpting test of the NN and XGB trials.
+            **({"disco_lambdas": settings.DISCO_LAMBDAS, "disco_batch": settings.DISCO_BATCH} if self.method == "nn" else {}),
+            **({"trial_sculpt_sigma": settings.SCULPT_SIGMA, "trial_sculpt_max_deviation": settings.SCULPT_MAX_DEVIATION}
+               if self.method in ("nn", "xgb") else {}),
+            # A pT-bin study has no production reference: the production inputs are not part of its setup.
+            **({} if c["pt_range"] else {"production_features": c["features"]}),
+            "jobs": N_JOBS, "trials": N_TRIALS, "importance_cumulative": IMPORTANCE_CUMULATIVE,
             "pre_cut": pre_cut, "skims_created_utc": created,
             "training_sidebands": c["training_sidebands"],
             # The test every scan trial must pass: trials judged by another rule are not comparable.
-            "overtraining": {"ks_pvalue_min": settings.KS_PVALUE_MIN, "max_auc_gap": settings.MAX_AUC_GAP,
+            "overtraining": {"ks_pvalue_min": settings.KS_PVALUE_MIN, "ks_per_model": "KS_PVALUE_MIN / models", "max_auc_gap": settings.MAX_AUC_GAP,
                              "auc_gap_sigma": c["auc_gap_sigma"]},
+            # Only when set, so that the studies without them keep their setup.
+            **({"sets": c["sets"]} if c["sets"] else {}),
+            **({"pt_range": c["pt_range"]} if c["pt_range"] else {}),
         })
 
     def init(self):
         setup = self.setup()
         if self.settings is not None and self.settings.get("setup") != setup:
-            trimming = ("importance_cumulative", "importance_min")
-            if ({k: v for k, v in self.settings["setup"].items() if k not in trimming}
-                    == {k: v for k, v in setup.items() if k not in trimming}):
+            if ({k: v for k, v in self.settings["setup"].items() if k != "importance_cumulative"}
+                    == {k: v for k, v in setup.items() if k != "importance_cumulative"}):
                 self.retrim(setup)
             else:
                 print(f"  new setup: the study starts again, {self.path} is removed")
                 self.remove()
         if self.settings is None:
             self.settings = {"method": self.method, "sample": self.sample, "central_fom": CENTRAL_FOM, "setup": setup,
-                             "sculpt_sigma": SCULPT_SIGMA, "fom_settings": ml_fom.fom_settings(self.case), "created_utc": now()}
+                             "sculpt_sigma": settings.SCULPT_SIGMA, "sculpt_max_deviation": settings.SCULPT_MAX_DEVIATION, "fom_settings": ml_fom.fom_settings(self.case), "created_utc": now()}
             write_json(self.path / "study.json", self.settings)
             print(f"Created {self.path}")
         return self
@@ -706,107 +716,67 @@ class Study:
         self.settings, self._paired = None, None
 
     def retrim(self, setup):
-        """A new trimming rule: when it changes the inputs of fullPOOL/trimmed, the jobs and results of
-        fullPOOL/trimmed, the forward path, the final check and the summary are removed;
-        fullPOOL/all and fullPOOL/production are kept."""
-        folder = self.path / "fullPOOL"
-        old = Candidate(folder / "trimmed").info if (folder / "trimmed" / "candidate.json").exists() else None
-        measured = (folder / "all" / "metrics.json").exists() and Candidate(folder / "all").metrics["status"] == "ok"
-        if old is not None and not (measured and trim(self.importance()) == old["base_features"]):
-            print(f"  new trimming rule: fullPOOL/trimmed {old['base_features']}, the forward path and the "
-                  f"final check start again")
-            stale = [folder / "trimmed", self.path / "final"] + sorted(self.path.glob("step_*"))
-            remove_jobs(stale)
-            for path in stale:
-                shutil.rmtree(path, ignore_errors=True)
-            for name in ("summary.json", "summary.pdf", "paired_cache.json"):
-                (self.path / name).unlink(missing_ok=True)
-            self._paired = None
+        """A new trimming rule: every <name>/trimmed whose inputs change is removed (jobs and results), with the
+        summary; the full sets are kept, and the next pass trims them again."""
+        for info in sorted((self.path / "fullPOOL").glob("*/trimmed/candidate.json")):
+            trimmed = Candidate(info.parent)
+            if trim(Candidate(trimmed.path.parent).importance()) != trimmed.features:
+                print(f"  new trimming rule: {trimmed.name} {trimmed.features} starts again")
+                remove_jobs([trimmed.path])
+                shutil.rmtree(trimmed.path)
+        for name in ("summary.json", "summary.pdf"):
+            (self.path / name).unlink(missing_ok=True)
         self.settings["setup"] = setup
         write_json(self.path / "study.json", self.settings)
 
-    def candidate(self, folder, name, features, decorrelate, role, added=None):
+    def candidate(self, path, name, features, role):
         s = self.settings["setup"]
-        return Candidate.create(folder / name, self.method, self.sample, name, features, decorrelate, role, added,
-                                s["jobs"], s["trials"])
+        return Candidate.create(path, self.method, self.sample, name, features, role,
+                                s["jobs"], s["trials"], pt_range=self.case["pt_range"])
+
+    def candidates(self):
+        """Every candidate of fullPOOL: the full sets and their trimmed versions."""
+        folder = self.path / "fullPOOL"
+        return [Candidate(info.parent) for info in sorted([*folder.glob("*/candidate.json"), *folder.glob("*/trimmed/candidate.json")])]
 
     # ---- fullPOOL -----------------------------------------------------------------
-    def importance(self):
-        """Importance shares of fullPOOL/all, by feature name."""
-        shares = Candidate(self.path / "fullPOOL" / "all").metrics["metrics"]["metadata"]["importance"]
-        return {name.removesuffix(ml_samples.DECORRELATED_SUFFIX): share for name, share in shares.items()}
+    def full_sets(self):
+        """The full sets by name: all (the pool), production (not in a pT-bin study, nor when it is all) and
+        the fixed sets of the case."""
+        s, folder = self.settings["setup"], self.path / "fullPOOL"
+        full = {"all": self.candidate(folder / "all", "all", s["pool"], "pool")}
+        if not self.case["pt_range"] and sorted(s["production_features"]) != sorted(s["pool"]):
+            full["production"] = self.candidate(folder / "production", "production", s["production_features"], "production")
+        full.update({name: self.candidate(folder / name, name, features, "set") for name, features in self.case["sets"].items()})
+        return full
 
-    def trimmed(self):
-        return self.candidate(self.path / "fullPOOL", "trimmed", trim(self.importance()), self.settings["setup"]["decorrelate"],
-                              "fullpool")
+    def trimmed(self, full):
+        """<name>/trimmed of a measured full set, or None when the trimming keeps all its inputs."""
+        kept = trim(full.importance())
+        if len(kept) == len(full.features):
+            return None
+        return self.candidate(full.path / "trimmed", f"{full.name}/trimmed", kept, "trimmed")
 
-    def compare_trimmed(self):
-        """fullPOOL/trimmed/comparison.json and comparison.pdf: what the trimming dropped, and all the
-        metrics of fullPOOL/all and fullPOOL/trimmed side by side, with their paired differences."""
-        folder = self.path / "fullPOOL"
-        full, trimmed = Candidate(folder / "all"), Candidate(folder / "trimmed")
-        importance = self.importance()
+    def compare_trimmed(self, trimmed):
+        """<name>/trimmed/comparison.json and comparison.pdf: what the trimming dropped, and all the metrics of
+        the full set and of its trimmed version side by side, with their paired differences (none, and no
+        comparison.pdf, when no trial of the trimmed version passes the overtraining test)."""
+        full = Candidate(trimmed.path.parent)
+        trained = "metrics" in trimmed.metrics
+        importance = full.importance()
         comparison = {
-            "rule": {"cumulative": IMPORTANCE_CUMULATIVE},
-            "importance_of_all": importance, "kept": trimmed.info["base_features"],
-            "dropped": [f for f in importance if f not in trimmed.info["base_features"]],
-            "all": brief(full), "trimmed": brief(trimmed), "trimmed_minus_all": self.paired(trimmed.path, full.path),
+            "rule": {"cumulative": IMPORTANCE_CUMULATIVE}, "set": full.name,
+            "importance": importance, "kept": trimmed.features,
+            "dropped": [f for f in importance if f not in trimmed.features],
+            "full": brief(full), "trimmed": brief(trimmed),
+            "trimmed_minus_full": self.paired(trimmed.path, full.path) if trained else None,
         }
-        write_json(folder / "trimmed" / "comparison.json", comparison)
-        ml_plots.trimming(comparison, ml_fom.read_scores(full.path / "refit" / "scores.root"),
-                          ml_fom.read_scores(trimmed.path / "refit" / "scores.root"),
-                          folder / "trimmed" / "comparison.pdf", f"{self.method} {self.case['label']}", self.case)
-        print(f"  fullPOOL: trimmed to {comparison['kept']}, dropped {comparison['dropped']}")
-
-    # ---- forward selection -------------------------------------------------------
-    def results(self):
-        results, k = [], 0
-        while (self.path / f"step_{k}" / "result.json").exists():
-            results.append(read_json(self.path / f"step_{k}" / "result.json"))
-            k += 1
-        return results
-
-    def path_complete(self, results):
-        """The path ends after MAX_ADDED steps (or when the pool is used up or no candidate of a step
-        is eligible)."""
-        if not results:
-            return False
-        last = results[-1]
-        return (last["winner"] is None or len(results) > MAX_ADDED
-                or not [f for f in self.settings["setup"]["pool"] if f not in last["features"]])
-
-    def step_candidates(self, k, results):
-        s = self.settings["setup"]
-        if k == 0:
-            ranked = sorted(self.importance().items(), key=lambda item: -item[1])
-            specs = [("anchor", [name for name, _ in ranked[:s["anchor_size"]]], None)]
-        else:
-            base = results[k - 1]["features"]
-            specs = [(f"add_{f}", base + [f], f) for f in s["pool"] if f not in base]
-        return [self.candidate(self.path / f"step_{k}", name, features, s["decorrelate"], "path", added)
-                for name, features, added in specs]
-
-    def close_step(self, k, candidates, results):
-        eligible = sorted([c for c in candidates if c.eligible()], key=lambda c: -c.value(CENTRAL_FOM))
-        status = lambda c: "sculpting" if c.metrics["status"] == "ok" and not c.eligible() else c.metrics["status"]
-        ranking = [{"name": c.name, "added": c.info["added"], "status": status(c),
-                    "R_gap_pull": c.sculpting_pull() if c.metrics["status"] == "ok" else None,
-                    "values": {f: c.value(f) for f in ml_fom.FOMS} if c.eligible() else None,
-                    "errors": c.metrics["metrics"]["validation"]["errors"] if c.eligible() else None}
-                   for c in eligible + [c for c in candidates if not c.eligible()]]
-        result = {"step": k, "ranking": ranking, "winner": None, "features": None, "closed_utc": now()}
-        if eligible:
-            winner = eligible[0]
-            result.update({"winner": winner.name, "features": winner.info["base_features"],
-                           "added": winner.info["added"], "path": str(winner.path.relative_to(self.path)),
-                           "versus_winner": {c.name: self.paired(winner.path, c.path) for c in eligible[1:]}})
-            if k > 0:
-                result["gain"] = self.paired(winner.path, self.path / results[k - 1]["path"])
-            result["within_sigma"] = [name for name, g in result["versus_winner"].items()
-                                      if g[CENTRAL_FOM]["gain"] <= WITHIN_SIGMA * g[CENTRAL_FOM]["sigma"]]
-        write_json(self.path / f"step_{k}" / "result.json", result)
-        text = f"{result['winner']} ({winner.value(CENTRAL_FOM):.4g})" if eligible else "none eligible, path ends"
-        print(f"  step {k} closed: winner {text}")
+        write_json(trimmed.path / "comparison.json", comparison)
+        if trained:
+            ml_plots.trimming(comparison, ml_fom.read_scores(full.path / "refit" / "scores.root"),
+                              ml_fom.read_scores(trimmed.path / "refit" / "scores.root"),
+                              trimmed.path / "comparison.pdf", f"{self.method} {self.case['label']}", self.case)
+        print(f"  {full.name}: trimmed to {comparison['kept']}, dropped {comparison['dropped']}")
 
     # ---- paired gains, cached per study -----------------------------------------
     def paired(self, new_path, old_path):
@@ -823,312 +793,140 @@ class Study:
         if (entry.get("scores_mtime"), entry.get("fom_settings")) != (stamps, fom_settings):
             scores = ml_fom.read_scores(new.path / "refit" / "scores.root")
             gains, n_common = ml_fom.paired_gain(scores["validation"], ml_fom.read_scores(old.path / "refit" / "scores.root")["validation"],
-                                                 ml_fom.window_background(ml_fom.all_data(scores)[0], self.case), self.case)
+                                                 ml_fom.window_background(scores["sculpt"]["bmass"], self.case), self.case)
             self._paired[key] = {**gains, "n_common": n_common, "scores_mtime": stamps, "fom_settings": fom_settings}
             write_json(cache_path, self._paired)
         return self._paired[key]
 
-    # ---- plateau, recommended set, replay ---------------------------------------
-    def analyse(self, results, fom):
-        path = [r for r in results if r["winner"]]
-        values = [Candidate(self.path / r["path"]).value(fom) for r in path]
-        gains = [None] + [self.paired(self.path / r["path"], self.path / path[k - 1]["path"])[fom]
-                          for k, r in enumerate(path) if k > 0]
-        significant = [None] + [g["gain"] >= GAIN_SIGMA * g["sigma"] for g in gains[1:]]
-        plateau = next((k for k in range(1, len(path))
-                        if not any(significant[j] for j in range(k, min(k + PATIENCE, len(path))))), None)
-        best = int(np.argmax(values))
-        distance = [self.paired(self.path / path[best]["path"], self.path / r["path"])[fom] if k != best
-                    else {"gain": 0.0, "sigma": 0.0} for k, r in enumerate(path)]
-        recommended = next(k for k, d in enumerate(distance) if d["gain"] <= WITHIN_SIGMA * d["sigma"])
-        # The candidate this FOM would have picked at each step, among those the CENTRAL_FOM path offered.
-        choices = []
-        for r in path:
-            ranked = [c for c in r["ranking"] if c["values"]]
-            pick = max(ranked, key=lambda c: c["values"][fom])["name"]
-            choices.append({"step": r["step"], "path_winner": r["winner"], "choice": pick,
-                            "diverges": pick != r["winner"],
-                            "winner_minus_choice": r["versus_winner"][pick][fom] if pick != r["winner"] else None})
-        return {
-            "fom": fom,
-            "steps": [{"step": r["step"], "features": r["features"], "added": r.get("added"), "value": values[k],
-                       "error": Candidate(self.path / r["path"]).error(fom), "gain": gains[k],
-                       "significant": significant[k], "distance_to_best": distance[k]} for k, r in enumerate(path)],
-            "plateau_step": plateau,
-            "stop_features": path[(plateau - 1) if plateau is not None else -1]["features"],
-            "best_step": best,
-            "recommended_step": recommended,
-            "recommended_features": path[recommended]["features"],
-            "first_divergence": next((c["step"] for c in choices if c["diverges"]), None),
-            "choices": choices,
-        }
-
     # ---- summary ---------------------------------------------------------------
-    def forward_path(self, results):
-        """The step winners of the forward selection: none without it, or when no candidate of
-        step 0 is eligible."""
-        return [r for r in results if r["winner"]] if self.settings["setup"]["forward_selection"] else []
-
-    def reference(self, results):
-        """The last tentative selection: the recommended set of the forward selection, or
-        fullPOOL/trimmed when there is no forward path."""
-        path = self.forward_path(results)
-        if not path:
-            return self.path / "fullPOOL" / "trimmed"
-        return self.path / path[self.analyse(results, CENTRAL_FOM)["recommended_step"]]["path"]
-
-    def production_name(self):
-        """The candidate of the production inputs: fullPOOL/all when they are its inputs, raw for the method
-        (B+ XGB), otherwise fullPOOL/production."""
-        s = self.settings["setup"]
-        return "all" if sorted(s["production_features"]) == sorted(s["pool"]) and not s["decorrelate"] else "production"
-
-    def summarize(self, results):
-        """summary.json and summary.pdf: the tentative selections (fullPOOL/all, fullPOOL/trimmed and,
-        with the forward selection, its recommended set), the references (production inputs, the
-        last selection with the other decorrelation setting), and the forward path with its replay per FOM."""
-        folder = self.path / "fullPOOL"
-        reference = self.reference(results)
-        final = "no_decorrelation" if self.settings["setup"]["decorrelate"] else "decorrelation"
-        cands = {"all": Candidate(folder / "all"), "trimmed": Candidate(folder / "trimmed")}
-        summary = {"method": self.method, "sample": self.sample, "central_fom": CENTRAL_FOM, "updated_utc": now(),
-                   "trimming": read_json(folder / "trimmed" / "comparison.json")}
-        if self.forward_path(results):
-            summary["analysis"] = {fom: self.analyse(results, fom) for fom in ml_fom.FOMS}
-            cands["forward"] = Candidate(reference)
-        summary["selections"] = {name: cand.info["base_features"] for name, cand in cands.items()}
-        cands["production"] = Candidate(folder / self.production_name())
-        if self.case["final_check"]:
-            cands[final] = Candidate(self.path / "final" / final)
-        summary["candidates"] = {name: {**brief(cand), "reference_minus_this": self.paired(reference, cand.path)
-                                        if cand.path != reference and "metrics" in cand.metrics else None}
-                                 for name, cand in cands.items()}
-        summary["reference"] = str(reference.relative_to(self.path))
+    def summarize(self, full):
+        """summary.json and summary.pdf: every full set and, after it, its trimmed version (with what the
+        trimming dropped and its paired gain over the full set). trimmed of a full set: the name of its trimmed
+        version, "keeps every input", "not trimmed" (--no-trim), or None when its refit has no importance (no passing trial)."""
+        summary = {"method": self.method, "sample": self.sample, "central_fom": CENTRAL_FOM, "updated_utc": now(), "candidates": {}}
+        for name, cand in full.items():
+            comparison = read_json(cand.path / "trimmed" / "comparison.json")
+            measured = "metrics" in cand.metrics
+            summary["candidates"][name] = {**brief(cand), "trimmed": (f"{name}/trimmed" if comparison else
+                                                                     "not trimmed" if not TRIM else
+                                                                     "keeps every input" if measured else None)}
+            if comparison:
+                summary["candidates"][f"{name}/trimmed"] = {**comparison["trimmed"], "dropped": comparison["dropped"],
+                                                            "trimmed_minus_full": comparison["trimmed_minus_full"]}
         write_json(self.path / "summary.json", summary)
-        self.plot_summary(results, summary)
+        self.plot_summary(summary)
         return summary
 
-    def plot_summary(self, results, summary):
-        """summary.pdf: the selections and references side by side; with the forward selection, its
-        path in every FOM, the paired gain of every step, and the sculpting of the step winners."""
-        with PdfPages(self.path / "summary.pdf") as pdf:
-            measured = {n: c for n, c in summary["candidates"].items() if "validation" in c}
-            y = np.arange(len(measured))
-            fig, (left, middle, right) = plt.subplots(1, 3, figsize=(15, 4 + 0.3 * len(measured)))
-            left.errorbar([c["validation"][CENTRAL_FOM] for c in measured.values()], y,
-                          xerr=[c["errors"][CENTRAL_FOM] for c in measured.values()], fmt="o", color="black")
-            left.set_xlabel(f"validation {CENTRAL_FOM}")
-            middle.plot([c["working_point"]["punzi"] for c in measured.values()], y, "o", color="black")
-            middle.set_xlabel("Punzi FOM at the working point")
-            right.errorbar([c["sculpting"]["R_gap"] for c in measured.values()], y,
-                           xerr=[c["sculpting"]["R_gap_error"] for c in measured.values()], fmt="o", color="tab:green")
-            right.axvline(1.0, color="grey", lw=0.8)
-            right.set_xlabel("R_gap at the working point")
-            labels = [f"{n} ({len(c['features'])})" for n, c in measured.items()]
-            for ax in (left, middle, right):
-                ax.set_yticks(y)
-                ax.set_yticklabels(labels, fontsize=9)
-                ax.invert_yaxis()
-                ax.grid(axis="x", alpha=0.3)
-            fig.suptitle(f"{self.method} {self.case['label']}: selections and references (number of inputs)")
-            fig.tight_layout()
-            ml_plots.label_sample(fig, self.case["label"])
-            pdf.savefig(fig)
-            plt.close(fig)
-            if "analysis" not in summary:
-                return
-            path = [r for r in results if r["winner"]]
-            labels = ["anchor"] + ["+" + r["added"] for r in path[1:]]
-            x = np.arange(len(path))
-            winners = [Candidate(self.path / r["path"]).metrics["metrics"] for r in path]
-            for page in ("values", "gains"):
-                fig, axes = plt.subplots(2, 2, figsize=(13, 9))
-                for ax, fom in zip(axes.flat, ml_fom.FOMS):
-                    a = summary["analysis"][fom]
-                    if page == "values":
-                        for k, r in enumerate(path):
-                            others = [c["values"][fom] for c in r["ranking"] if c["values"] and c["name"] != r["winner"]]
-                            ax.plot([k] * len(others), others, "o", color="lightgrey", ms=4)
-                        ax.errorbar(x, [s["value"] for s in a["steps"]], [s["error"] for s in a["steps"]], fmt="o-",
-                                    color="black", ms=4, label=f"step winner (chosen by {CENTRAL_FOM})")
-                        rec = a["recommended_step"]
-                        ax.plot(rec, a["steps"][rec]["value"], "*", color="tab:red", ms=14, label="recommended")
-                        ax.set_ylabel(f"validation {fom}")
-                    else:
-                        for k, g in zip(x[1:], [s["gain"] for s in a["steps"][1:]]):
-                            filled = g["gain"] >= GAIN_SIGMA * g["sigma"]
-                            ax.errorbar(k, g["gain"], g["sigma"], fmt="o", color="black", mfc="black" if filled else "white")
-                        ax.axhline(0.0, color="grey", lw=0.8, label="no gain")
-                        ax.set_ylabel(f"paired gain in {fom} (open: < {GAIN_SIGMA:g} sigma)")
-                    if a["plateau_step"] is not None:
-                        ax.axvline(a["plateau_step"], color="tab:orange", ls="--", label="plateau")
-                    ax.set_xticks(x)
-                    ax.set_xticklabels(labels, rotation=30, ha="right", fontsize=8)
-                    ax.set_title(fom)
-                    ax.legend(fontsize=7)
-                fig.suptitle(f"{self.method} {self.case['label']}: " + ("validation FOM per step" if page == "values"
-                             else "gain of each step winner over the previous one"))
-                fig.tight_layout()
-                ml_plots.label_sample(fig, self.case["label"])
-                pdf.savefig(fig)
-                plt.close(fig)
-            fig, (left, right) = plt.subplots(1, 2, figsize=(13, 5))
-            wp = [m["sculpting"]["working_point"] for m in winners]
-            start, width = self.case["punzi_sideband_start"], self.case["punzi_sideband_width"]
-            sidebands = f"{1000 * start:g}-{1000 * (start + width):g} MeV"
-            for key, color, name in (("R_gap", "tab:green", "gaps"), ("R_punzi_sidebands", "tab:orange", sidebands)):
-                left.errorbar(x, [s[key] for s in wp], [s[key + "_error"] for s in wp], fmt="o-", color=color, label=name)
-            left.axhline(1.0, color="grey", lw=0.8)
-            left.set_ylabel("background eff. / line prediction, working point")
-            right.errorbar(x, [100 * s["slope_per_100MeV_relative"] for s in wp],
-                           [100 * s["slope_per_100MeV_relative_error"] for s in wp], fmt="o-", color="black")
-            right.axhline(0.0, color="grey", lw=0.8)
-            right.set_ylabel("background eff. slope [% / 100 MeV], working point")
-            for ax in (left, right):
-                ax.set_xticks(x)
-                ax.set_xticklabels(labels, rotation=30, ha="right", fontsize=8)
-            left.legend(fontsize=8)
-            fig.suptitle(f"{self.method} {self.case['label']}: sculpting of the step winners")
-            fig.tight_layout()
-            ml_plots.label_sample(fig, self.case["label"])
-            pdf.savefig(fig)
-            plt.close(fig)
+    def plot_summary(self, summary):
+        """summary.pdf: the validation central FOM, the Punzi FOM and R_gap of every measured candidate."""
+        measured = {n: c for n, c in summary["candidates"].items() if "validation" in c}
+        y = np.arange(len(measured))
+        fig, (left, middle, right) = plt.subplots(1, 3, figsize=(15, 4 + 0.3 * len(measured)))
+        colors = ["tab:red" if n.endswith("/trimmed") else "black" for n in measured]
+        for k, (c, color) in enumerate(zip(measured.values(), colors)):
+            left.errorbar(c["validation"][CENTRAL_FOM], k, xerr=c["errors"][CENTRAL_FOM], fmt="o",
+                          color=color, mfc=color if c["passed"] else "white")
+            middle.plot(c["working_point"]["punzi"], k, "o", color=color, mfc=color if c["passed"] else "white")
+            right.errorbar(c["sculpting"]["R_gap"], k, xerr=c["sculpting"]["R_gap_error"], fmt="o",
+                           color=color, mfc=color if c["passed"] else "white")
+        left.set_xlabel(f"validation {CENTRAL_FOM}")
+        middle.set_xlabel("Punzi FOM at the working point")
+        right.axvline(1.0, color="grey", lw=0.8)
+        right.set_xlabel("R_gap at the working point")
+        labels = [f"{n} ({len(c['features'])})" for n, c in measured.items()]
+        for ax in (left, middle, right):
+            ax.set_yticks(y)
+            ax.set_yticklabels(labels, fontsize=9)
+            ax.invert_yaxis()
+            ax.grid(axis="x", alpha=0.3)
+        fig.suptitle(f"{self.method} {self.case['label']}: candidates (number of inputs; red: trimmed; "
+                     "open: refit fails the overtraining test)")
+        fig.tight_layout()
+        ml_plots.label_sample(fig, self.case["label"])
+        fig.savefig(self.path / "summary.pdf")
+        plt.close(fig)
 
     # ---- metric settings changed during the study ------------------------------------
     def revise(self):
         """Brings a study to the current SCULPT_SIGMA and FOM settings (ml_fom.fom_settings), which change
         only metrics: every measured candidate is measured again from its stored scores (nothing is
-        trained again), the path steps are closed again, and from the first step whose winner
-        changes on, the later steps and the final check are removed, so that advance rebuilds them.
+        trained again), and the trimming comparisons and the summary are made again.
         The settings are written last: an interrupted revision is simply done again."""
-        current = {"sculpt_sigma": SCULPT_SIGMA, "fom_settings": ml_fom.fom_settings(self.case)}
+        current = {"sculpt_sigma": settings.SCULPT_SIGMA, "sculpt_max_deviation": settings.SCULPT_MAX_DEVIATION,
+                   "fom_settings": ml_fom.fom_settings(self.case)}
         changed = {k: v for k, v in current.items() if self.settings.get(k) != v}
         if not changed:
             return
         print(f"  revising the study to {changed}")
-        old = self.results()
         self.settings.update(changed)
-        measured = [(info.parent, read_json(info)) for info in sorted(self.path.glob("*/*/metrics.json"))]
-        stale = [path for path, m in measured if "metrics" in m and m["metrics"].get("fom_settings") != current["fom_settings"]]
+        stale = [cand.path for cand in self.candidates() if cand.metrics is not None and "metrics" in cand.metrics
+                 and cand.metrics["metrics"].get("fom_settings") != current["fom_settings"]]
         if stale:
             print(f"  measuring {len(stale)} candidates again with the current FOM settings")
             with multiprocessing.Pool(MEASURE_WORKERS) as pool:
                 pool.map(measure_again, stale)
-        results, keep = [], len(old)
-        for k, r in enumerate(old):
-            if self.path_complete(results):
-                keep = k
-                break
-            candidates = self.step_candidates(k, results)
-            if not all(c.metrics is not None for c in candidates):
-                keep = k + 1
-                break
-            self.close_step(k, candidates, results)
-            results = self.results()[:k + 1]
-            if results[k]["winner"] != r["winner"]:
-                keep = k + 1
-                break
-        for step in self.path.glob("step_*"):
-            if int(step.name.split("_")[1]) >= keep:
-                shutil.rmtree(step)
-        for k in range(len(results), keep):   # a step kept open: its candidates are not all measured
-            (self.path / f"step_{k}" / "result.json").unlink(missing_ok=True)
-        if [r["winner"] for r in results] != [r["winner"] for r in old]:
-            if (self.path / "final").exists():
-                shutil.rmtree(self.path / "final")
-        for path in (self.path / "summary.json", self.path / "summary.pdf",
-                     self.path / "fullPOOL" / "trimmed" / "comparison.json", self.path / "fullPOOL" / "trimmed" / "comparison.pdf"):
+        for path in [self.path / "summary.json", self.path / "summary.pdf",
+                     *(self.path / "fullPOOL").glob("*/trimmed/comparison.*")]:
             path.unlink(missing_ok=True)
         write_json(self.path / "study.json", self.settings)
 
     # ---- one pass ---------------------------------------------------------------
     def advance(self, dry_run=False):
-        """Collects what finished and submits what can start; returns True when the study is done."""
+        """Collects what finished and submits what can start; returns True when the study is done. The jobs
+        of the pass go into one scan and one refit cluster (with the other pT bins of the study, advance_all)."""
         self.init()
-        print(f"== {self.method} {self.sample}")
+        print(f"== {self.method} {self.sample} {self.case['pt_label']}")
         self.revise()
-        s, folder = self.settings["setup"], self.path / "fullPOOL"
-        full = self.candidate(folder, "all", s["pool"], s["decorrelate"], "fullpool")
-        production = (full if self.production_name() == "all" else
-                      self.candidate(folder, "production", s["production_features"], False, "production"))
-        production_done = progress([production], folder, dry_run)
-        if not progress([full], folder, dry_run):
+        folder = self.path / "fullPOOL"
+        pending = {"scans": [], "refits": []} if self.pending is None else self.pending
+        full = self.full_sets()
+        full_done = progress(list(full.values()), folder, dry_run, pending)
+        trimmed = [t for t in (self.trimmed(cand) for cand in full.values()
+                               if TRIM and cand.metrics is not None and "metrics" in cand.metrics) if t is not None]
+        trimmed_done = progress(trimmed, folder, dry_run, pending)
+        if self.pending is None:
+            submit_scans(folder, pending["scans"], dry_run)
+            submit_refits(folder, pending["refits"], dry_run)
+        if not (full_done and trimmed_done):
             return False
-        if "metrics" not in full.metrics:
-            # No trial of fullPOOL/all passes the overtraining test: nothing to trim or to start from.
-            if production_done and not (self.path / "summary.json").exists():
-                write_json(self.path / "summary.json", {
-                    "method": self.method, "sample": self.sample, "updated_utc": now(),
-                    "stopped": f"fullPOOL/all: {full.metrics['status']}",
-                    "candidates": {"all": brief(full), "production": brief(production)}})
-                print(f"  stopped: fullPOOL/all has no model ({full.metrics['status']})")
-            return production_done
-        trimmed = self.trimmed()
-        if not progress([trimmed], folder, dry_run):
-            return False
-        if not (folder / "trimmed" / "comparison.json").exists():
-            self.compare_trimmed()
-        results = self.results()
-        while s["forward_selection"] and not self.path_complete(results):
-            k = len(results)
-            candidates = self.step_candidates(k, results)
-            if not progress(candidates, self.path / f"step_{k}", dry_run):
-                return False
-            self.close_step(k, candidates, results)
-            results = self.results()
-        if self.case["final_check"]:
-            reference = Candidate(self.reference(results))
-            final_name = "no_decorrelation" if s["decorrelate"] else "decorrelation"
-            final = self.candidate(self.path / "final", final_name, reference.info["base_features"], not s["decorrelate"], final_name)
-            if not progress([final], self.path / "final", dry_run):
-                return False
-        if not production_done:
-            return False
+        for cand in trimmed:
+            if not (cand.path / "comparison.json").exists():
+                self.compare_trimmed(cand)
         if not (self.path / "summary.json").exists():
-            summary = self.summarize(results)
-            print(f"  done: selections {summary['selections']}")
+            self.summarize(full)
+            print(f"  done: {self.path / 'summary.json'}")
         return True
 
     def status(self):
-        print(f"== {self.method} {self.sample}: {self.path}")
+        print(f"== {self.method} {self.sample} {self.case['pt_label']}: {self.path}")
         if self.settings is None:
             print("  not started")
             return
-        for path in sorted((self.path / "fullPOOL").glob("*/candidate.json")):
-            print(f"    fullPOOL/{path.parent.name} {Candidate(path.parent).info['base_features']}: "
-                  f"{Candidate(path.parent).describe()}")
-        results = self.results()
-        for r in results:
-            text = f"{r['winner']} {r['ranking'][0]['values'][CENTRAL_FOM]:.4g}" if r["winner"] else "no winner"
-            if r.get("gain"):
-                g = r["gain"][CENTRAL_FOM]
-                text += f", gain {g['gain']:+.2g} +- {g['sigma']:.2g}"
-            print(f"  step {r['step']}: {text}")
-        for path in sorted((self.path / f"step_{len(results)}").glob("*/candidate.json")) + sorted((self.path / "final").glob("*/candidate.json")):
-            print(f"    {path.parent.parent.name}/{path.parent.name}: {Candidate(path.parent).describe()}")
-        summary = read_json(self.path / "summary.json")
-        if summary:
-            print(f"  finished: {summary.get('stopped') or summary['selections']}")
-
+        for cand in self.candidates():
+            print(f"    fullPOOL/{cand.name} {cand.features}: {cand.describe()}")
+        if (self.path / "summary.json").exists():
+            print(f"  finished: {self.path / 'summary.json'}")
 
 # =============================================================================
 # Command line
 # =============================================================================
 
-def one_candidate(args):
+def one_candidate(args, pt_range=None):
     """One candidate end to end, outside any study: args.jobs scan jobs, the refit of the best
     passing trial, and the metrics. Locally the jobs run one after the other. With --condor the
     command does one pass like advance (submit the scan, then the refit, then measure), so it is
-    rerun until the metrics are printed; condor jobs always use the full samples."""
+    rerun until the metrics are printed; condor jobs always use the full samples. pt_range: the
+    candidate of one pT bin, in local/<method>/<pt_label>/<name>."""
     base = args.features.split(",")
     name = args.name or "set_" + "_".join(base)
     case_name = f"{args.tree[0]}/{args.year[0]}"
     variant = f"_{ml_samples.VARIANT}" if ml_samples.VARIANT else ""
-    folder = Path(args.output_dir or STUDY_DIR / args.tree[0] / (args.year[0] + variant) / "local" / args.method / name)
+    pt_label = ml_samples.case(case_name, pt_range=pt_range)["pt_label"]
+    folder = Path(args.output_dir or STUDY_DIR / args.tree[0] / (args.year[0] + variant) / "local" / args.method / pt_label / name)
     jobs = args.jobs or (N_JOBS if args.condor else 2)
     trials = args.trials or (N_TRIALS if args.condor else 3)
-    cand = Candidate.create(folder, args.method, case_name, name, base, args.decorrelate, "local",
-                            None, jobs, trials, args.max_signal, args.max_background)
+    cand = Candidate.create(folder, args.method, case_name, name, base, "local",
+                            jobs, trials, args.max_signal, args.max_background, pt_range)
     print(f"Candidate {name}: {cand.features}, {cand.info['jobs']} jobs x {cand.info['trials']} trials, in {folder}")
     if args.close_scan:
         cand.close_scan()
@@ -1172,10 +970,9 @@ def one_candidate(args):
 
 
 def adopt(study, selection):
-    """The chosen selection of a study becomes the production FEATURES of its tree in settings.py."""
-    summary = read_json(study.path / "summary.json")
-    base = summary["selections"][selection]
-    features = [f + ml_samples.DECORRELATED_SUFFIX for f in base] if study.settings["setup"]["decorrelate"] else base
+    """The inputs of a fullPOOL candidate of a study (all, production, <set> or <name>/trimmed) become the
+    production FEATURES of its tree in settings.py."""
+    features = Candidate(study.path / "fullPOOL" / selection).features
     path = SELECTION_DIR / "settings.py"
     text = path.read_text()
     block = re.search(r"^FEATURES = \{\n.*?^\}", text, flags=re.M | re.S)
@@ -1188,31 +985,64 @@ def adopt(study, selection):
 
 def studies_from(args, existing_only):
     """The campaign file's studies, or every method of its tree (settings.ML_METHODS) x case, narrowed by
-    --method, --tree and --year."""
+    --method, --tree and --year. A study with pT bins (its pt_bins.json, written from --ml-pt-bins when it
+    starts) is one study per bin."""
     if args.campaign:
         lines = [l.split("#")[0].split() for l in Path(args.campaign).read_text().splitlines()]
-        return [Study(*l) for l in lines if l]
-    studies = [Study(m, name) for m in ([args.method] if args.method else METHODS) for name in ml_samples.CASES
-               if m in settings.ML_METHODS[name.split("/")[0]]
-               and (not args.tree or name.split("/")[0] in args.tree) and (not args.year or name.split("/")[1] in args.year)]
-    return [s for s in studies if s.settings is not None] if existing_only else studies
+        studies = [Study(*l) for l in lines if l]
+    else:
+        studies = [Study(m, name) for m in ([args.method] if args.method else METHODS) for name in ml_samples.CASES
+                   if m in settings.ML_METHODS[name.split("/")[0]]
+                   and (not args.tree or name.split("/")[0] in args.tree) and (not args.year or name.split("/")[1] in args.year)]
+    expanded = []
+    for study in studies:
+        stored = read_json(study.folder / "pt_bins.json")
+        if args.ml_pt_bins and stored not in (None, args.ml_pt_bins):
+            sys.exit(f"{study.folder} has the pT bins {stored}: use --ml-pt-bins {','.join(f'{b:g}' for b in stored)}")
+        bins = args.ml_pt_bins or stored
+        if bins is None:
+            expanded.append(study)
+            continue
+        if not existing_only:
+            write_json(study.folder / "pt_bins.json", bins)
+        expanded += [Study(study.method, study.sample, pt_range) for pt_range in zip(bins[:-1], bins[1:])]
+    return [s for s in expanded if s.settings is not None] if existing_only else expanded
+
+
+def advance_all(studies, dry_run):
+    """One pass over the studies; True when all are done. The jobs of the pT bins of a study (one method
+    and case) go into one scan and one refit cluster, submitted from the study's method folder."""
+    pending = {}
+    for study in studies:
+        if study.case["pt_range"]:
+            study.pending = pending.setdefault(study.folder, {"scans": [], "refits": []})
+    done = [study.advance(dry_run) for study in studies]
+    for folder, jobs in pending.items():
+        submit_scans(folder, jobs["scans"], dry_run)
+        submit_refits(folder, jobs["refits"], dry_run)
+    return all(done)
 
 
 def main():
-    global CENTRAL_FOM, STUDY_DIR
+    global CENTRAL_FOM, STUDY_DIR, TRIM
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("advance", "run", "status", "candidate", "replay", "replot", "adopt", "compact"))
+    parser.add_argument("command", choices=("advance", "run", "status", "candidate", "replot", "adopt", "compact"))
     parser.add_argument("--method", choices=METHODS)
     parser.add_argument("--tree", action="append", help="Only these trees (ntmix, ntKp, ntphi, ntKstar); repeatable.")
     parser.add_argument("--year", action="append", help="Only these years (PbPb18, PbPb23, PbPb24, ppRef); repeatable.")
     parser.add_argument("--campaign", help="File with one 'method tree/year' per line.")
     parser.add_argument("--fom", choices=ml_fom.FOMS, default=CENTRAL_FOM,
-                        help=f"Central FOM: tunes the candidates and chooses the forward steps (default {CENTRAL_FOM}).")
+                        help=f"Central FOM: tunes the candidates (default {CENTRAL_FOM}).")
     parser.add_argument("--study-dir", help="Folder of the studies, in ML_selection/ (default feature_study): "
                                             "a finished round renamed for reference is advanced or replotted there.")
     parser.add_argument("--dry-run", action="store_true", help="Write the submit files, submit nothing.")
+    parser.add_argument("--no-trim", action="store_true",
+                        help="advance, run: no <name>/trimmed candidates (made by default); a study is done with its full sets.")
+    parser.add_argument("--ml-pt-bins", type=lambda text: [float(b) for b in text.split(",")],
+                        help="Bin edges in Bpt, e.g. 10,15,25,50: one classifier per bin. Given when a study starts "
+                             "(kept in <method>/pt_bins.json for every later pass); candidate: one per bin.")
     parser.add_argument("--features", help="candidate: comma-separated base features.")
-    parser.add_argument("--selection", choices=("all", "trimmed", "forward"), help="adopt: which selection.")
+    parser.add_argument("--selection", help="adopt: the fullPOOL candidate, e.g. qtrack or qtrack/trimmed.")
     parser.add_argument("--name", help="candidate: folder name.")
     parser.add_argument("--output-dir", help="candidate: folder (default feature_study/<tree>/<year>/local/<method>/<name>).")
     parser.add_argument("--condor", action="store_true", help="candidate: run the scan and refit as condor jobs.")
@@ -1222,9 +1052,9 @@ def main():
     parser.add_argument("--trials", type=int, help=f"candidate: trials per job, xgb and nn (default 3 locally, {N_TRIALS} on condor).")
     parser.add_argument("--max-signal", type=int, help="candidate: fewer signal candidates for a quick test.")
     parser.add_argument("--max-background", type=int, help="candidate: fewer background candidates.")
-    parser.add_argument("--decorrelate", action="store_true", help="candidate: the _dc features (default: raw).")
     args = parser.parse_args()
     CENTRAL_FOM = args.fom
+    TRIM = not args.no_trim
     STUDY_DIR = SELECTION_DIR / (args.study_dir or STUDY_DIR.name)
     if args.command in ("candidate", "adopt") and not (args.method and args.tree and args.year):
         parser.error(f"{args.command} needs --method, --tree and --year")
@@ -1234,13 +1064,16 @@ def main():
         parser.error("condor jobs use the full samples; --max-signal and --max-background are local only")
     ml_samples.write_cpp_settings()
     if args.command == "candidate":
+        if args.ml_pt_bins:
+            for pt_range in zip(args.ml_pt_bins[:-1], args.ml_pt_bins[1:]):
+                one_candidate(args, pt_range)
+            return
         return one_candidate(args)
-    studies = studies_from(args, existing_only=args.command in ("status", "replay", "replot", "adopt", "compact"))
+    studies = studies_from(args, existing_only=args.command in ("status", "replot", "adopt", "compact"))
     if args.command == "advance":
-        for study in studies:
-            study.advance(args.dry_run)
+        advance_all(studies, args.dry_run)
     elif args.command == "run":
-        while not all([study.advance(args.dry_run) for study in studies]) and not args.dry_run:
+        while not advance_all(studies, args.dry_run) and not args.dry_run:
             print(f"-- next pass in {POLL_MINUTES} min ({now()})", flush=True)
             time.sleep(POLL_MINUTES * 60)
     elif args.command == "status":
@@ -1248,27 +1081,17 @@ def main():
             print(f"No study in {STUDY_DIR} yet: ./feature_study.py advance (or run)")
         for study in studies:
             study.status()
-    elif args.command == "replay":
-        for study in studies:
-            # A finished study from its summary, otherwise the forward path so far.
-            summary = read_json(study.path / "summary.json")
-            analysis = summary.get("analysis", {}) if summary else {
-                fom: study.analyse(study.results(), fom) for fom in ml_fom.FOMS if study.forward_path(study.results())}
-            for fom, a in analysis.items():
-                print(f"{study.method} {study.sample} {fom:6s}: plateau step {a['plateau_step']}, recommended step "
-                      f"{a['recommended_step']} {a['recommended_features']}, first divergence {a['first_divergence']}")
     elif args.command == "replot":
         # After a change in methods/ML_common/ml_plots.py: every measured candidate's plots, from its stored
         # scores and metrics (nothing is trained or measured again), and the study summaries.
         for study in studies:
-            for info in sorted(study.path.glob("*/*/metrics.json")):
-                cand = Candidate(info.parent)
-                if "metrics" in cand.metrics:
+            for cand in study.candidates():
+                if cand.metrics is not None and "metrics" in cand.metrics:
                     cand.plot(ml_fom.read_scores(cand.path / "refit" / "scores.root"), cand.metrics["metrics"])
-            if (study.path / "fullPOOL" / "trimmed" / "comparison.json").exists():
-                study.compare_trimmed()
+                if (cand.path / "comparison.json").exists():
+                    study.compare_trimmed(cand)
             if (study.path / "summary.json").exists():
-                study.plot_summary(study.results(), read_json(study.path / "summary.json"))
+                study.plot_summary(read_json(study.path / "summary.json"))
             print(f"{study.method} {study.sample}: plots redrawn")
     elif args.command == "adopt":
         adopt(studies[0], args.selection)

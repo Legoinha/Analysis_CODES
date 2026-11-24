@@ -19,6 +19,11 @@ Arguments:
 
 - `PARTICLE`: only used for `ntmix` MC, for example `"_X3872"` or `"_PSI2S"`
 - `PVSNP`   : only used for `ntmix` MC, `""` for prompt or `"_nonPrompt"` for nonprompt
+- `SAMPLE`  : optional MC sample tag, `"_private"` or `"_official"`. Only file lists whose name contains
+  it are used, and it is appended to the output name (`flat_ntmix_PbPb23_MC_X3872_private.root`).
+  Without it, tagged lists are ignored. Every ntmix MC of ppRef and PbPb23/24/25 is tagged:
+  PbPb23 has both (`_official` central production, `_private` HydjetDrum5F), PbPb24 and PbPb25 are
+  `_private` only (HydjetCELLO).
 
 Examples:
 
@@ -28,7 +33,9 @@ bash run_flat.sh ppRef DATA ntKp "" ""
 
 bash run_flat.sh ppRef MC ntKp "" ""
 bash run_flat.sh ppRef MC ntmix _X3872 ""
-bash run_flat.sh ppRef MC ntmix _PSI2S _nonPrompt
+bash run_flat.sh ppRef MC ntmix _PSI2S _nonPrompt _private
+bash run_flat.sh PbPb23 MC ntmix _X3872 "" _official
+bash run_flat.sh PbPb24 MC ntmix _X3872 _nonPrompt _private
 ```
 
 PbPb23 B-meson MC commands, run from `Analysis_CODES`:
@@ -94,12 +101,12 @@ still includes that campaign's luminosity in the sum, so after such a cut the ex
 The normalization table columns are:
 
 ```text
-system,tree,particle,promptness,pthat,path_pattern,xsec_pb,filter_eff
+system,tree,particle,promptness,pthat,path_pattern,xsec_pb,filter_eff[,gen_pt_min]
 ```
 
 `pthat` is the generation threshold X of the campaign. `n_gen` is not in the table:
-`Flat_TREEs.C` assigns every input file to the first row of the group whose `path_pattern`
-is in its path (case-insensitive; a file matching no row stops it with `std::out_of_range`)
+`Flat_TREEs.C` assigns every input file to the row of the group with the longest `path_pattern`
+contained in its path (case-insensitive; a file matching no row stops it with `std::out_of_range`)
 and counts `n_gen` as the number of
 Bfinder/ntGen events in the files of that campaign. The log prints the files and
 `n_gen` found per campaign. A campaign without input files has `n_gen = 0` and adds no
@@ -107,6 +114,17 @@ luminosity. Because the weight sums over all campaigns of a group, `run_flat.sh`
 all matched MC file lists into one flattening run. To enable PbPb24 or another system,
 add its rows to the same CSV. Data flattening neither reads this table nor creates the
 three branches.
+
+Several campaigns may share a threshold X, e.g. the first private production and its
+`_enlarged` extension (`X3872ToJpsiRho_prompt_pthat5_` and `X3872ToJpsiRho_prompt_pthat5_enlarged_`:
+the longest match keeps them apart). Their luminosities add up in the sum above, so both are
+flattened together in one run (one more file list, e.g. `MC_PbPb25_ntmix_X3872_enlarged.txt`) into
+one merged sample; `hadd` of separately flattened files would keep the weights of each alone.
+A campaign generated with a cut on the signal (X or psi(2S)) generator pT, such as the `_enlarged`
+samples (pT > 9.5 GeV in PbPb, 5 GeV in ppRef), has `gen_pt_min` set: its luminosity only counts for
+candidates whose generator pT is at least `gen_pt_min` (reco candidates: the pT of the matched
+`ntGen` signal via `BgenIndex`; `ntEvent`: the hardest signal of the event), so below the cut the
+weight is that of the other campaigns alone. Without the column `gen_pt_min = 0`.
 
 An MC input file without a `pthat` branch makes ROOT print an error at `SetBranchAddress`
 and leaves `pthat = 0`, which gives every event the weight of the lowest pThat campaign: read
@@ -159,20 +177,20 @@ root -l -b -q 'flatER/PlotReweightComparison.C("/eos/user/h/hmarques/RUN3_Data_M
 root -l -b -q 'flatER/PlotReweightComparison.C("/eos/user/h/hmarques/RUN3_Data_MC_sharing/X3872/ppRef24/flat_ntmix_ppRef_MC_X3872_nonPrompt.root","ntmix_X3872","ntmix","ppRef","_X3872","_nonPrompt","flatER/reweighting_comparisons","Bpt","pThatreweight",100)'
 ```
 
-### PbPb23 X(3872) and Psi(2S)
+### PbPb23 official X(3872) and Psi(2S)
 
 ```bash
 # Prompt Psi(2S)
-root -l -b -q 'flatER/PlotReweightComparison.C("/eos/user/h/hmarques/RUN3_Data_MC_sharing/X3872/PbPb23/flat_ntmix_PbPb23_MC_PSI2S.root","ntmix_PSI2S","ntmix","PbPb23","_PSI2S","","flatER/reweighting_comparisons","Bpt","pThatreweight",100)'
+root -l -b -q 'flatER/PlotReweightComparison.C("/eos/user/h/hmarques/RUN3_Data_MC_sharing/X3872/PbPb23/flat_ntmix_PbPb23_MC_PSI2S_official.root","ntmix_PSI2S","ntmix","PbPb23_official","_PSI2S","","flatER/reweighting_comparisons","Bpt","pThatreweight",100)'
 
 # Nonprompt Psi(2S)
-root -l -b -q 'flatER/PlotReweightComparison.C("/eos/user/h/hmarques/RUN3_Data_MC_sharing/X3872/PbPb23/flat_ntmix_PbPb23_MC_PSI2S_nonPrompt.root","ntmix_PSI2S","ntmix","PbPb23","_PSI2S","_nonPrompt","flatER/reweighting_comparisons","Bpt","pThatreweight",100)'
+root -l -b -q 'flatER/PlotReweightComparison.C("/eos/user/h/hmarques/RUN3_Data_MC_sharing/X3872/PbPb23/flat_ntmix_PbPb23_MC_PSI2S_nonPrompt_official.root","ntmix_PSI2S","ntmix","PbPb23_official","_PSI2S","_nonPrompt","flatER/reweighting_comparisons","Bpt","pThatreweight",100)'
 
 # Prompt X(3872)
-root -l -b -q 'flatER/PlotReweightComparison.C("/eos/user/h/hmarques/RUN3_Data_MC_sharing/X3872/PbPb23/flat_ntmix_PbPb23_MC_X3872.root","ntmix_X3872","ntmix","PbPb23","_X3872","","flatER/reweighting_comparisons","Bpt","pThatreweight",100)'
+root -l -b -q 'flatER/PlotReweightComparison.C("/eos/user/h/hmarques/RUN3_Data_MC_sharing/X3872/PbPb23/flat_ntmix_PbPb23_MC_X3872_official.root","ntmix_X3872","ntmix","PbPb23_official","_X3872","","flatER/reweighting_comparisons","Bpt","pThatreweight",100)'
 
 # Nonprompt X(3872)
-root -l -b -q 'flatER/PlotReweightComparison.C("/eos/user/h/hmarques/RUN3_Data_MC_sharing/X3872/PbPb23/flat_ntmix_PbPb23_MC_X3872_nonPrompt.root","ntmix_X3872","ntmix","PbPb23","_X3872","_nonPrompt","flatER/reweighting_comparisons","Bpt","pThatreweight",100)'
+root -l -b -q 'flatER/PlotReweightComparison.C("/eos/user/h/hmarques/RUN3_Data_MC_sharing/X3872/PbPb23/flat_ntmix_PbPb23_MC_X3872_nonPrompt_official.root","ntmix_X3872","ntmix","PbPb23_official","_X3872","_nonPrompt","flatER/reweighting_comparisons","Bpt","pThatreweight",100)'
 ```
 
 ### ppRef B mesons

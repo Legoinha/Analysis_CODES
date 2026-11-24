@@ -7,6 +7,7 @@
 #include <TLine.h>
 #include <TBox.h>
 #include <TSystem.h>
+#include <TROOT.h>
 #include <TStyle.h>
 #include <TTreeFormula.h>
 #include <TParameter.h>
@@ -34,6 +35,7 @@
 
 #include "aux.h"
 #include "../../fitER/aux/uti.h"
+#include "../../flatER/EventWeight.h"
 
 using namespace RooFit;
 
@@ -49,10 +51,10 @@ struct ValidationHist {
     TH1D* nonPromptMC;
 };
 
-static double sumMCWeights(TTree* tree, const TString& cut)
+static double sumMCWeights(TTree* tree, const TString& cut, const TString& weight)
 {
     TTreeFormula cutFormula("sumCutFormula", cut.Data(), tree);
-    TTreeFormula pThatFormula("sumPThatFormula", "pThatreweight", tree);
+    TTreeFormula pThatFormula("sumPThatFormula", weight, tree);
     double sumWeights = 0.;
     Int_t currentTree = -1;
     for (Long64_t i = 0; i < tree->GetEntries(); ++i) {
@@ -71,16 +73,14 @@ static double sumMCWeights(TTree* tree, const TString& cut)
     return sumWeights;
 }
 
-static void fillMCHistFromTree(TTree* tree, TH1D* hist, const TString& expr, const TString& cut,
+static void fillMCHistFromTree(TTree* tree, TH1D* hist, const TString& expr, const TString& cut, const TString& weight,
                                const ReweightInput* reweightInput)
 {
     TTreeFormula exprFormula("exprFormula", expr.Data(), tree);
     TTreeFormula cutFormula("cutFormula", cut.Data(), tree);
-    TTreeFormula pThatFormula("pThatFormula", "pThatreweight", tree);
+    TTreeFormula pThatFormula("pThatFormula", weight, tree);
     std::unique_ptr<TTreeFormula> reweightFormula;
-    if (reweightInput) {
-        reweightFormula.reset(new TTreeFormula("reweightFormula", reweightInput->expr.Data(), tree));
-    }
+    if (reweightInput) { reweightFormula.reset(new TTreeFormula("reweightFormula", reweightInput->expr.Data(), tree)); }
 
     Int_t currentTree = -1;
     for (Long64_t i = 0; i < tree->GetEntries(); ++i) {
@@ -101,15 +101,19 @@ static void fillMCHistFromTree(TTree* tree, TH1D* hist, const TString& expr, con
         if (cutFormula.EvalInstance() == 0.0) continue;
 
         double weight = pThatFormula.EvalInstance();
-        if (reweightFormula) {
-            weight *= lookupWeight1D(reweightInput->hist, reweightFormula->EvalInstance());
-        }
+        if (reweightFormula) { weight *= reweightInput->hist->GetBinContent(reweightInput->hist->FindBin(reweightFormula->EvalInstance())); }
         hist->Fill(exprFormula.EvalInstance(), weight);
     }
 }
 
+// modelPath: the inclusive fit (nominalFitModel_*, analysisBin 1) or a binned fit (fitResults_<TREE>_<VAR>_*): the
+// validation of analysis bin analysisBin, with its own sPlot from the model of the bin, written next to the other bins
+// and the inclusive one in Compare_<system>/<tree>/sPlot/ (read by Acc x Eff), plots in Compare_<system>/<tree>/<VAR>/<bin>/.
+// The MC carries the MC weight of the fit (mcWeight of its metadata, the weights file of its tree and system;
+// flatER/EventWeight.h).
 void DataSIGNAL_VS_MC(
     TString modelPath,
+    int analysisBin,
     TString treeName,
     TString dataTree,
     TString massAxisTitle,
@@ -140,25 +144,30 @@ void DataSIGNAL_VS_MC(
         treeOutDir = Form("%s/%s", compareBaseDir.Data(), treeName.Data());
         gSystem->mkdir(compareBaseDir, true);
     }
-    TString outDir = treeOutDir;
-    if (REWEIGHT_MC) outDir = Form("%s/reweightMC_comparison", treeOutDir.Data());
     gSystem->mkdir(treeOutDir, true);
-    gSystem->mkdir(outDir, true);
 
     TFile* fModel = TFile::Open(modelPath.Data(), "READ");
-    const TString dataPath =
-        static_cast<TObjString*>(fModel->Get("inputData"))->GetString();
-    const TString mcPath =
-        static_cast<TObjString*>(fModel->Get("inputMC"))->GetString();
-    const TString fitSelection =
-        static_cast<TObjString*>(fModel->Get("selectionCut"))->GetString();
-    const TString fitVariable =
-        static_cast<TObjString*>(fModel->Get("variableName"))->GetString();
-    TH1D* analysisVarBins =
-        static_cast<TH1D*>(fModel->Get("analysisVarBins"));
-    const double fitVariableMin = analysisVarBins->GetXaxis()->GetBinLowEdge(1);
-    const double fitVariableMax =
-        analysisVarBins->GetXaxis()->GetBinUpEdge(analysisVarBins->GetNbinsX());
+    const TString dataPath     = static_cast<TObjString*>(fModel->Get("inputData"))->GetString();
+    const TString mcPath       = static_cast<TObjString*>(fModel->Get("inputMC"))->GetString();
+    const TString fitSelection = static_cast<TObjString*>(fModel->Get("selectionCut"))->GetString();
+    const TString fitVariable  = static_cast<TObjString*>(fModel->Get("variableName"))->GetString();
+    // the MC weight of the fit: every MC count below uses it (the nonprompt mixture MC the one of its own fit), as the
+    // branch mcWeight of the in-memory MC
+    const TString mcWeight = static_cast<TObjString*>(fModel->Get("mcWeight"))->GetString();
+    const TString fitTree = static_cast<TObjString*>(fModel->Get("treeName"))->GetString();
+    const TString fitSystem = static_cast<TObjString*>(fModel->Get("systemName"))->GetString();
+    TH1D* analysisVarBins = static_cast<TH1D*>(fModel->Get("analysisVarBins"));
+    const double fitVariableMin = analysisVarBins->GetXaxis()->GetBinLowEdge(analysisBin);
+    const double fitVariableMax = analysisVarBins->GetXaxis()->GetBinUpEdge(analysisBin);
+    // the analysis bin: "inclusive" for the inclusive fit; nameTag goes into every file name
+    const bool binned = static_cast<TObjString*>(fModel->Get("fitMode"))->GetString() == "binned";
+    const TString binTag = binned ? AnalysisBinTag(fitVariable, fitVariableMin, fitVariableMax) : TString("inclusive");
+    const TString nameTag = binned ? systemTag + "_" + binTag : systemTag;
+    const TString binLabel = binned ? Form(", %g #leq %s < %g", fitVariableMin, FitVarLabel(fitVariable).Data(), fitVariableMax) : "";
+    const TString binDir = binned ? Form("%s/%s/%s", treeOutDir.Data(), fitVariable.Data(), binTag.Data()) : treeOutDir;
+    TString outDir = REWEIGHT_MC ? Form("%s/reweightMC_comparison", treeOutDir.Data()) : binDir;
+    gSystem->mkdir(binDir, true);
+    gSystem->mkdir(outDir, true);
     TString baseCut = Form(
         "(%s) && (abs(%s)>=%0.17g && abs(%s)<%0.17g)",
         fitSelection.Data(), fitVariable.Data(), fitVariableMin,
@@ -181,15 +190,12 @@ void DataSIGNAL_VS_MC(
         lxyNonPromptMin = static_cast<TParameter<double>*>(fractionFile.Get("lxyNonPromptMin_cm"))->GetVal();
         lxyNonPromptMax = static_cast<TParameter<double>*>(fractionFile.Get("lxyNonPromptMax_cm"))->GetVal();
         if (lxyRegion == "prompt") {
-            baseCut = Form("(%s) && (%s < %.17g)", baseCut.Data(),
-                           lxyExpression.Data(), lxyCut);
+            baseCut = Form("(%s) && (%s < %.17g)", baseCut.Data(), lxyExpression.Data(), lxyCut);
         } else if (lxyRegion == "nonprompt") {
-            baseCut = Form("(%s) && (%s > %.17g)", baseCut.Data(),
-                           lxyExpression.Data(), lxyCut);
+            baseCut = Form("(%s) && (%s > %.17g)", baseCut.Data(), lxyExpression.Data(), lxyCut);
         }
         if (!mixtureFractionHist.IsNull()) {
-            nonPromptFraction = static_cast<TH1D*>(
-                fractionFile.Get(mixtureFractionHist))->GetBinContent(1);
+            nonPromptFraction = static_cast<TH1D*>(fractionFile.Get(mixtureFractionHist))->GetBinContent(1);
         }
     }
 
@@ -204,12 +210,17 @@ void DataSIGNAL_VS_MC(
     TFile* fMixtureModel = nullptr;
     TFile* fMixtureMC = nullptr;
     TTree* tMixtureMC = nullptr;
+    TString mixtureWeight;
     if (!mixtureModelPath.IsNull()) {
         fMixtureModel = TFile::Open(mixtureModelPath.Data(), "READ");
-        const TString mixtureMCPath =
-            static_cast<TObjString*>(fMixtureModel->Get("inputMC"))->GetString();
+        mixtureWeight = static_cast<TObjString*>(fMixtureModel->Get("mcWeight"))->GetString();
+        const TString mixtureMCPath = static_cast<TObjString*>(fMixtureModel->Get("inputMC"))->GetString();
         fMixtureMC = TFile::Open(mixtureMCPath.Data(), "READ");
         fMixtureMC->GetObject(treeName.Data(), tMixtureMC);
+        gROOT->cd();
+        tMixtureMC = tMixtureMC->CopyTree(baseCutBeforeLxy);   // in memory, with the MC weight of its fit as mcWeight
+        AddMCWeightBranch(tMixtureMC, mixtureWeight, static_cast<TObjString*>(fMixtureModel->Get("treeName"))->GetString(),
+                          static_cast<TObjString*>(fMixtureModel->Get("systemName"))->GetString());
         std::cout << "[validation] Mixture nonprompt MC: " << mixtureMCPath
                   << ", f_nonprompt = " << nonPromptFraction << std::endl;
     }
@@ -226,30 +237,29 @@ void DataSIGNAL_VS_MC(
     TTree* tMC = nullptr;
     fData->GetObject(dataTree.Data(), tData);
     fMC->GetObject(treeName.Data(), tMC);
-    const Long64_t invalidPThatWeights = tMC->Draw(
-        "pThatreweight",
-        "pThatreweight <= 0 || !TMath::Finite(pThatreweight)",
-        "goff");
-    if (invalidPThatWeights > 0) {
-        throw std::runtime_error(Form("[validation] Found %lld non-finite or nonpositive pThatreweight entries in %s",
-                                      invalidPThatWeights, mcPath.Data()));
+    gROOT->cd();
+    tMC = tMC->CopyTree(baseCutBeforeLxy);   // in memory, with the MC weight of the fit as mcWeight
+    AddMCWeightBranch(tMC, mcWeight, fitTree, fitSystem);
+    // an event weight can be 0 (an MC event where the data has none), never negative
+    const Long64_t invalidWeights = tMC->Draw("mcWeight", "mcWeight < 0 || !TMath::Finite(mcWeight)", "goff");
+    if (invalidWeights > 0) {
+        throw std::runtime_error(Form("[validation] Found %lld non-finite or negative %s weights in %s",
+                                      invalidWeights, mcWeight.Data(), mcPath.Data()));
     }
-    const double minPThatWeight = tMC->GetMinimum("pThatreweight");
-    const double maxPThatWeight = tMC->GetMaximum("pThatreweight");
-    std::cout << "[validation] Applying pThatreweight to every selected MC entry; range = ["
-              << minPThatWeight << ", " << maxPThatWeight << "]" << std::endl;
+    std::cout << "[validation] Applying the fit MC weight " << mcWeight << " (event weights " << EventWeightsFile(fitTree, fitSystem)
+              << ") to every selected MC entry; range = [" << tMC->GetMinimum("mcWeight") << ", "
+              << tMC->GetMaximum("mcWeight") << "]" << std::endl;
     if (tMixtureMC) {
-        std::cout << "[validation] Applying pThatreweight to every selected nonprompt-mixture MC entry; range = ["
-                  << tMixtureMC->GetMinimum("pThatreweight") << ", "
-                  << tMixtureMC->GetMaximum("pThatreweight") << "]" << std::endl;
+        std::cout << "[validation] Applying " << mixtureWeight << " to every selected nonprompt-mixture MC entry; range = ["
+                  << tMixtureMC->GetMinimum("mcWeight") << ", "
+                  << tMixtureMC->GetMaximum("mcWeight") << "]" << std::endl;
         if (!lxyRegion.IsNull()) {
-            const double promptEfficiency = sumMCWeights(tMC, baseCut) /
-                                            sumMCWeights(tMC, baseCutBeforeLxy);
-            const double nonPromptEfficiency = sumMCWeights(tMixtureMC, baseCut) /
-                                               sumMCWeights(tMixtureMC, baseCutBeforeLxy);
+            const double promptEfficiency = sumMCWeights(tMC, baseCut, "mcWeight") /
+                                            sumMCWeights(tMC, baseCutBeforeLxy, "mcWeight");
+            const double nonPromptEfficiency = sumMCWeights(tMixtureMC, baseCut, "mcWeight") /
+                                               sumMCWeights(tMixtureMC, baseCutBeforeLxy, "mcWeight");
             nonPromptFraction = nonPromptFraction * nonPromptEfficiency /
-                ((1. - nonPromptFraction) * promptEfficiency +
-                 nonPromptFraction * nonPromptEfficiency);
+                ((1. - nonPromptFraction) * promptEfficiency + nonPromptFraction * nonPromptEfficiency);
             std::cout << "[validation] MC efficiencies after " << lxyExpression << " "
                       << (lxyRegion == "prompt" ? "< " : "> ") << lxyCut
                       << ": prompt=" << promptEfficiency
@@ -258,18 +268,24 @@ void DataSIGNAL_VS_MC(
         }
     }
 
+    // From here on, every histogram, the mass windows and the sPlot dataset read only the candidates of the fit
+    // selection: copied once into memory instead of one pass over the whole DATA and MC trees per variable (a PbPb
+    // DATA tree holds ~13M candidates).
+    gROOT->cd();
+    tData = tData->CopyTree(baseCut);
+    tMC = tMC->CopyTree(baseCut);
+    std::cout << "[validation] Selected candidates: " << tData->GetEntries() << " DATA, " << tMC->GetEntries() << " MC"
+              << std::endl;
+
+    // the model of the analysis bin, at the parameters of its fit (shared parameters such as scale hold the last bin)
     RooWorkspace* ws = nullptr;
     fModel->GetObject("ws_nominal", ws);
+    ws->loadSnapshot(Form("nominalPars_bin%d", analysisBin));
 
-    RooRealVar* meanVar = ws->var("mean1_");
-    RooRealVar* sigma1 = ws->var("sigma11_");
-    RooRealVar* sigma2 = ws->var("sigma21_");
-    RooRealVar* sig1frac = ws->var("sig1frac1_");
-    RooRealVar* scale = ws->var("scale");
-    RooAbsPdf* model = ws->pdf("model1_");
-    RooRealVar* nsig = ws->var("nsig1_");
-    RooRealVar* nbkg = ws->var("nbkg1_");
-    RooRealVar* nbkgPartR = isNtKp ? ws->var("nbkg_part_r1_") : nullptr;
+    RooAbsPdf* model = ws->pdf(Form("model%d_", analysisBin));
+    RooRealVar* nsig = ws->var(Form("nsig%d_", analysisBin));
+    RooRealVar* nbkg = ws->var(Form("nbkg%d_", analysisBin));
+    RooRealVar* nbkgPartR = isNtKp ? ws->var(Form("nbkg_part_r%d_", analysisBin)) : nullptr;
 
     TParameter<int>* nMassBinsPar = nullptr;
     TParameter<double>* massMinPar = nullptr;
@@ -298,25 +314,18 @@ void DataSIGNAL_VS_MC(
                   << weightPath << std::endl;
     }
 
-    const double signalNSigma = 2;
-    const double sidebandInNSigma = 4.0;
-    const double sidebandOutNSigma = 8.0;
-    const double sigWeight = sig1frac->getVal();
-    const double mean = meanVar->getVal();
-    const double sigma = sqrt(sigWeight * pow(sigma1->getVal(), 2) + (1.0 - sigWeight) * pow(sigma2->getVal(), 2)) * scale->getVal();
-    const double sigLo = mean - signalNSigma * sigma;
-    const double sigHi = mean + signalNSigma * sigma;
-    const double sbLLo = mean - sidebandOutNSigma * sigma;
-    const double sbLHi = mean - sidebandInNSigma * sigma;
-    const double sbRLo = mean + sidebandInNSigma * sigma;
-    const double sbRHi = mean + sidebandOutNSigma * sigma;
-    const double sidebandWidth = isNtKp ? (sbRHi - sbRLo) : ((sbLHi - sbLLo) + (sbRHi - sbRLo));
-    const double alpha = (sidebandWidth > 0.0) ? (sigHi - sigLo) / sidebandWidth : 0.0;
+    // the signal region and sidebands of the bin and w_SB, the scale of the sideband count to the background in the
+    // signal region (GetMassRegions, fitER/aux/uti.h: the regions of the Acc x Eff sideband reading too)
+    const MassRegions regions = GetMassRegions(ws, analysisBin, treeName);
+    const double sigLo = regions.signalLow, sigHi = regions.signalHigh;
+    const double sbLLo = regions.sidebands.front().first, sbLHi = regions.sidebands.front().second;   // ntKp: the high one
+    const double sbRLo = regions.sidebands.back().first, sbRHi = regions.sidebands.back().second;
+    const double sidebandScale = regions.sidebandScale;
 
-    std::cout << "[sideband] " << treeName << ": mean=" << mean << ", effSigma=" << sigma << std::endl;
-    std::cout << "  Signal region (+/-" << signalNSigma << "sigma): [" << sigLo << ", " << sigHi << "]" << std::endl;
-    std::cout << "  Sideband region (" << sidebandInNSigma << "-" << sidebandOutNSigma << "sigma): ["
-              << sbLLo << ", " << sbLHi << "] U [" << sbRLo << ", " << sbRHi << "]" << std::endl;
+    std::cout << "[sideband] " << treeName << ": mean=" << regions.mean << ", effSigma=" << regions.sigma << std::endl;
+    std::cout << "  Signal region (+/-" << regions.signalNSigma << "sigma): [" << sigLo << ", " << sigHi << "]" << std::endl;
+    std::cout << "  Sideband region (" << regions.sidebandInNSigma << "-" << regions.sidebandOutNSigma << "sigma): ["
+              << sbLLo << ", " << sbLHi << "] U [" << sbRLo << ", " << sbRHi << "], w_SB = " << sidebandScale << std::endl;
 
     TH1D* hMassWin = new TH1D("hMassWin_tmp", Form(";%s;", massAxisTitle.Data()), nMassBins, massMin, massMax);
     const double massBinWidthMeV = 1000.0 * (massMax - massMin) / nMassBins;
@@ -358,15 +367,17 @@ void DataSIGNAL_VS_MC(
     legWin->SetBorderSize(0);
     legWin->SetFillStyle(0);
     legWin->AddEntry(hMassWin, "Data", "lep");
-    legWin->AddEntry(bSig, Form("Signal region (#pm%g#sigma)", signalNSigma), "f");
-    legWin->AddEntry(isNtKp ? bSBR : bSBL, Form("Sideband region (%g-%g#sigma)", sidebandInNSigma, sidebandOutNSigma), "f");
+    legWin->AddEntry(bSig, Form("Signal region (#pm%g#sigma)", regions.signalNSigma), "f");
+    legWin->AddEntry(isNtKp ? bSBR : bSBL, Form("Sideband region (%g-%g#sigma)", regions.sidebandInNSigma,
+                                                regions.sidebandOutNSigma), "f");
     TLatex winLabel;
     winLabel.SetNDC();
     winLabel.SetTextFont(42);
     winLabel.SetTextSize(0.060);
     winLabel.DrawLatex(0.18, 0.84, FitParticleLabel(treeName, true));
     legWin->Draw();
-    cWin->SaveAs(Form("%s/mass_windows_%s_%s.pdf", treeOutDir.Data(), treeName.Data(), systemTag.Data()));
+    DrawCmsHeader(cWin, systemTag);
+    cWin->SaveAs(Form("%s/mass_windows_%s_%s.pdf", binDir.Data(), treeName.Data(), nameTag.Data()));
 
     delete legWin;
     delete bSig;
@@ -375,11 +386,11 @@ void DataSIGNAL_VS_MC(
     delete cWin;
     delete hMassWin;
 
-    auto vars = getSignalVars(treeName, systemTag, fitVariable,
-                              fitVariableMin, fitVariableMax);
+    auto vars = getSignalVars(treeName, fitVariable, fitVariableMin, fitVariableMax, fitSelection, massMin, massMax,
+                              nMassBins, massAxisTitle);
     if (!nonPromptFractionPath.IsNull()) {
         for (auto& var : vars) {
-            if (validationVariableTag(var) != "lxy") continue;
+            if (var.tag != "lxy") continue;
             if (lxyRegion == "prompt") {
                 var.xmin = lxyPromptMin;
                 var.xmax = std::min(lxyPromptMax, lxyCut);
@@ -395,13 +406,11 @@ void DataSIGNAL_VS_MC(
 
     if (REWEIGHT_MC) {
         const auto reweightCfg = std::find_if(vars.begin(), vars.end(), [&](const VarCfgSignal& var) {
-            return weightToApply == validationVariableTag(var);
+            return weightToApply == var.tag;
         });
-        reweightTag = validationVariableTag(*reweightCfg);
-        const TString reweightFolderTag = Form("%s__weight%s", reweightTag.Data(),
-                                                selectedWeightParticleTag.Data());
-        outDir = Form("%s/reweightMC_comparison/%s", treeOutDir.Data(),
-                      reweightFolderTag.Data());
+        reweightTag = reweightCfg->tag;
+        const TString reweightFolderTag = Form("%s__weight%s", reweightTag.Data(), selectedWeightParticleTag.Data());
+        outDir = Form("%s/reweightMC_comparison/%s", treeOutDir.Data(), reweightFolderTag.Data());
         gSystem->mkdir(outDir, true);
 
         std::cout << "Using hWeight_" << reweightTag << " from the "
@@ -410,14 +419,12 @@ void DataSIGNAL_VS_MC(
         const TString histName = Form("hWeight_%s", reweightTag.Data());
         TH1D* sourceWeight = nullptr;
         fWeight->GetObject(histName.Data(), sourceWeight);
-        TH1D* clonedWeight = (TH1D*)sourceWeight->Clone(
-            Form("hWeight_runtime_%s", reweightTag.Data()));
+        TH1D* clonedWeight = (TH1D*)sourceWeight->Clone(Form("hWeight_runtime_%s", reweightTag.Data()));
         clonedWeight->SetDirectory(nullptr);
-        reweightInput.expr = validationWeightExpression(*reweightCfg);
+        reweightInput.expr = reweightCfg->absVal ? Form("abs(%s)", reweightCfg->expr.Data()) : reweightCfg->expr;
         reweightInput.tag = reweightTag;
         reweightInput.hist = clonedWeight;
-        std::cout << "Running validation with " << histName
-                  << " from " << weightPath << std::endl;
+        std::cout << "Running validation with " << histName << " from " << weightPath << std::endl;
     }
 
     std::vector<ValidationHist> hists;
@@ -428,7 +435,7 @@ void DataSIGNAL_VS_MC(
 
     for (const auto& v : vars) {
         TString expr = v.absVal ? Form("abs(%s)", v.expr.Data()) : v.expr;
-        TString tag = validationVariableTag(v);
+        TString tag = v.tag;
 
         TH1D* hDataSR = new TH1D(Form("hDataSR_%s_%s", tag.Data(), treeName.Data()), v.title, v.nbins, v.xmin, v.xmax);
         TH1D* hDataSB = new TH1D(Form("hDataSB_%s_%s", tag.Data(), treeName.Data()), v.title, v.nbins, v.xmin, v.xmax);
@@ -447,17 +454,15 @@ void DataSIGNAL_VS_MC(
         tData->Draw(Form("%s>>%s", expr.Data(), hDataSB->GetName()), cutSB, "goff");
         TH1D* hBackgroundSideband = (TH1D*)hDataSB->Clone(Form("hBackgroundSideband_%s_%s", tag.Data(), treeName.Data()));
         hSideband->Add(hDataSR);
-        hSideband->Add(hDataSB, -alpha);
+        hSideband->Add(hDataSB, -sidebandScale);
 
-        fillMCHistFromTree(tMC, hMC, expr, cutMC,
-                           REWEIGHT_MC ? &reweightInput : nullptr);
+        fillMCHistFromTree(tMC, hMC, expr, cutMC, "mcWeight", REWEIGHT_MC ? &reweightInput : nullptr);
         if (hMC->Integral() > 0) hMC->Scale(1.0 / hMC->Integral());
         TH1D* hNonPromptMC = nullptr;
         if (tMixtureMC) {
-            hNonPromptMC = (TH1D*)hMC->Clone(
-                Form("hNonPromptMC_%s_%s", tag.Data(), treeName.Data()));
+            hNonPromptMC = (TH1D*)hMC->Clone(Form("hNonPromptMC_%s_%s", tag.Data(), treeName.Data()));
             hNonPromptMC->Reset("ICES");
-            fillMCHistFromTree(tMixtureMC, hNonPromptMC, expr, cutMC,
+            fillMCHistFromTree(tMixtureMC, hNonPromptMC, expr, cutMC, "mcWeight",
                                REWEIGHT_MC ? &reweightInput : nullptr);
             if (hNonPromptMC->Integral() > 0) {
                 hNonPromptMC->Scale(nonPromptFraction / hNonPromptMC->Integral());
@@ -489,8 +494,7 @@ void DataSIGNAL_VS_MC(
             continue;
         }
 
-        TTreeFormula variableFormula(Form("validationVariableFormula_%s", h.tag.Data()),
-                                     h.var.expr.Data(), tData);
+        TTreeFormula variableFormula(Form("validationVariableFormula_%s", h.tag.Data()), h.var.expr.Data(), tData);
         for (int i = 0; i < variableFormula.GetNcodes(); ++i) {
             addObsIfAvailable(variableFormula.GetLeaf(i)->GetBranch()->GetName());
         }
@@ -505,8 +509,7 @@ void DataSIGNAL_VS_MC(
     RooDataSet data("data", "data", tData, obs, dataCut.Data());
     for (const auto& h : hists) {
         if (h.tag == h.var.expr) continue;
-        RooFormulaVar derivedVariable(h.tag.Data(), h.tag.Data(), h.var.expr.Data(),
-                                      RooArgList(*data.get()));
+        RooFormulaVar derivedVariable(h.tag.Data(), h.tag.Data(), h.var.expr.Data(), RooArgList(*data.get()));
         data.addColumn(derivedVariable);
     }
     std::vector<RooRealVar*> fitYields = {nsig, nbkg};
@@ -527,24 +530,12 @@ void DataSIGNAL_VS_MC(
 
     RooFitResult* fitRes = model->fitTo(data, Extended(true), Save(true), PrintLevel(-1));
     std::cout << "[sPlot] yield-only fit: status=" << fitRes->status()
-              << ", covQual=" << fitRes->covQual()
-              << ", edm=" << fitRes->edm() << std::endl;
-    if (fitRes->status() != 0 || fitRes->covQual() < 2) {
-        std::cerr << "[sPlot] Yield-only fit is not reliable; refusing to build sWeights."
-                  << std::endl;
-        for (auto& h : hists) {
-            delete h.backgroundSideband;
-            delete h.backgroundSplot;
-            delete h.sideband;
-            delete h.splot;
-            delete h.mc;
-        }
-        delete reweightInput.hist;
-        delete fitRes;
-        delete allPars;
-        closeInputFiles();
-        return;
-    }
+              << ", covQual=" << fitRes->covQual() << ", edm=" << fitRes->edm() << std::endl;
+    // a warning, not a stop (user, 2026-11-22): the fit of the bin already passed in fitER, and one weak bin must not
+    // block the sPlots of the other bins and Acc x Eff
+    if (fitRes->status() != 0 || fitRes->covQual() < 2)
+        std::cerr << "[sPlot] WARNING " << nameTag << ": yield-only fit status=" << fitRes->status()
+                  << ", covQual=" << fitRes->covQual() << "; sWeights built anyway" << std::endl;
     RooArgList splotYields;
     splotYields.add(*nsig);
     if (isNtKp) splotYields.add(*nbkgPartR);
@@ -568,6 +559,50 @@ void DataSIGNAL_VS_MC(
     if (totalWeights > 0) swMean /= totalWeights;
     std::cout << "[sPlot] sWeight stats: min=" << swMin << ", max=" << swMax << ", mean=" << swMean
               << ", negative=" << negWeights << "/" << totalWeights << std::endl;
+
+    // sPlot model: every candidate of the sPlot dataset with ALL its DATA branches plus its sWeights, the yield-fit
+    // model and its result, so any variable is projected later without rerunning the fit:
+    //   sPlotData->Draw("Bdr5_mult", "sw_sig")   signal      sPlotData->Draw("Bdr5_mult", "sw_bkg")   background
+    // (ntKp: sw_bkg is the combinatorial background only, sw_partReco the partially reconstructed one). Written by the
+    // nominal run only (the reweighted-MC runs redo the same sPlot).
+    if (!REWEIGHT_MC) {
+        const TString sPlotDir = treeOutDir + "/sPlot";
+        gSystem->mkdir(sPlotDir, true);
+        const TString sPlotPath = Form("%s/sPlot_%s_%s_%s.root", sPlotDir.Data(), treeName.Data(), systemTag.Data(),
+                                       binTag.Data());
+        TFile fSPlot(sPlotPath, "RECREATE");
+        TTree* sPlotTree = tData->CopyTree(dataCut);  // same entries, same order as the RooDataSet built from it
+        if (sPlotTree->GetEntries() != data.numEntries()) {
+            throw std::runtime_error(Form("[sPlot] %lld tree entries vs %d sPlot entries", sPlotTree->GetEntries(),
+                                          data.numEntries()));
+        }
+        sPlotTree->SetName("sPlotData");
+        Double_t swSig, swBkg, swPart;
+        TBranch* bSig = sPlotTree->Branch("sw_sig", &swSig, "sw_sig/D");
+        TBranch* bBkg = sPlotTree->Branch("sw_bkg", &swBkg, "sw_bkg/D");
+        TBranch* bPart = isNtKp ? sPlotTree->Branch("sw_partReco", &swPart, "sw_partReco/D") : nullptr;
+        for (int i = 0; i < data.numEntries(); ++i) {
+            const RooArgSet* row = data.get(i);
+            swSig = row->getRealValue(swVarName.Data());
+            swBkg = row->getRealValue(backgroundSwVarName.Data());
+            bSig->Fill();
+            bBkg->Fill();
+            if (isNtKp) {
+                swPart = row->getRealValue(partialRecoSwVarName.Data());
+                bPart->Fill();
+            }
+        }
+        sPlotTree->Write();
+        RooWorkspace wsSPlot("ws_sPlot");
+        wsSPlot.import(*model);  // the yields at their sPlot-fit values, every other parameter as in the fit model
+        wsSPlot.Write();
+        fitRes->Write("yieldFitResult");
+        TNamed("fitModel", modelPath.Data()).Write();
+        TNamed("inputData", dataPath.Data()).Write();
+        TNamed("selection", dataCut.Data()).Write();
+        TNamed("analysisBin", binTag.Data()).Write();
+        std::cout << "[sPlot] model and sWeighted DATA written to " << sPlotPath << std::endl;
+    }
 
     TCanvas* cMass = new TCanvas(Form("cMass_%s", treeName.Data()), "", 760, 680);
     cMass->SetLeftMargin(0.14);
@@ -596,12 +631,13 @@ void DataSIGNAL_VS_MC(
     const int signalColor = (treeName == "ntmix_PSI2S") ? kOrange - 2 : kOrange - 3;
     data.plotOn(frame, Name("data_splot_fit"), Binning(nMassBins), MarkerSize(0.5), MarkerStyle(8), MarkerColor(kBlack), LineColor(kBlack), LineWidth(1));
     std::unique_ptr<RooArgSet> components(model->getComponents());
-    RooAbsPdf* sigPdf = dynamic_cast<RooAbsPdf*>(components->find("sig_doubleG1_"));
-    RooAbsPdf* bkgPdf = dynamic_cast<RooAbsPdf*>(components->find("bkg1_"));
+    RooAbsPdf* bkgPdf = dynamic_cast<RooAbsPdf*>(components->find(Form("bkg%d_", analysisBin)));
     RooAbsPdf* partPdf = nullptr;
-    if (isNtKp) partPdf = dynamic_cast<RooAbsPdf*>(components->find("erfc1"));
+    if (isNtKp) partPdf = dynamic_cast<RooAbsPdf*>(components->find(Form("erfc%d", analysisBin)));
 
-    model->plotOn(frame, Name("signal_splot_fit"), Components(*sigPdf), DrawOption("LF"), FillStyle(3002), FillColor(signalColor), LineStyle(7), LineColor(signalColor), LineWidth(1), Precision(1e-6));
+    // every signal of the model: the right tag and, B0 only, the wrong tag (K and pi swapped), one signal in nsig
+    const TString signalComponents = Form("sig_doubleG%d_,sig_WT%d_", analysisBin, analysisBin);
+    model->plotOn(frame, Name("signal_splot_fit"), Components(signalComponents.Data()), DrawOption("LF"), FillStyle(3002), FillColor(signalColor), LineStyle(7), LineColor(signalColor), LineWidth(1), Precision(1e-6));
     if (isNtKp) model->plotOn(frame, Name("partial_reco_splot_fit"), Components(*partPdf), DrawOption("L"), LineStyle(9), LineColor(kGreen + 3), LineWidth(2), Precision(1e-6));
     model->plotOn(frame, Name("model_splot_fit"), Precision(1e-6), DrawOption("L"), LineColor(kRed), LineWidth(1));
     model->plotOn(frame, Name("background_splot_fit"), Components(*bkgPdf), Precision(1e-6), DrawOption("L"), LineStyle(7), LineColor(kBlue + 1), LineWidth(2));
@@ -630,7 +666,8 @@ void DataSIGNAL_VS_MC(
     label.DrawLatex(0.16, 0.75, Form("N_{bkg} = %.1f #pm %.1f", nbkg->getVal(), nbkg->getError()));
     if (isNtKp) label.DrawLatex(0.16, 0.70, Form("N_{part} = %.1f #pm %.1f", nbkgPartR->getVal(), nbkgPartR->getError()));
 
-    cMass->SaveAs(Form("%s/massFit_splot_%s_%s.pdf", treeOutDir.Data(), treeName.Data(), systemTag.Data()));
+    DrawCmsHeader(cMass, systemTag);
+    cMass->SaveAs(Form("%s/massFit_splot_%s_%s.pdf", binDir.Data(), treeName.Data(), nameTag.Data()));
     delete legMass;
     delete frame;
     delete cMass;
@@ -708,8 +745,7 @@ void DataSIGNAL_VS_MC(
             h.splot->Write(Form("hDataSPlot_%s", h.tag.Data()));
             h.mc->Write(Form("hPromptMC_%s", h.tag.Data()));
             hWeight->Write();
-            TNamed(Form("weightExpression_%s", h.tag.Data()),
-                   validationWeightExpression(h.var).Data()).Write();
+            TNamed(Form("weightExpression_%s", h.tag.Data()), (h.var.absVal ? Form("abs(%s)", h.var.expr.Data()) : h.var.expr.Data())).Write();
         }
 
         TH1D* hMCBand = (TH1D*)h.mc->Clone(Form("hMCBand_cmp_%s", h.tag.Data()));
@@ -787,17 +823,14 @@ void DataSIGNAL_VS_MC(
             : Form("l_{xy} %s %g cm", lxyRegion == "prompt" ? "<" : ">", lxyCut);
         const bool customSignalHeader = !resolvedSignalHeader.IsNull();
         const int signalLegendRows = 4 + (!lxyHeader.IsNull() ? 1 : 0) + (h.nonPromptMC ? 1 : 0);
-        const double signalLegendY2 = customSignalHeader ? 0.89 : 0.91;
+        const double signalLegendY2 = customSignalHeader ? 0.83 : 0.85;
         const double signalLegendY1 = signalLegendY2 - 0.055 * signalLegendRows;
         TLegend* signalLeg = new TLegend(0.60, signalLegendY1, 0.95, signalLegendY2);
         signalLeg->SetBorderSize(0);
         signalLeg->SetFillStyle(0);
         signalLeg->SetTextFont(42);
         signalLeg->SetTextSize(0.045);
-        signalLeg->SetHeader(customSignalHeader
-                                 ? Form("#bf{%s}", resolvedSignalHeader.Data())
-                                 : "#bf{Signal}",
-                             "L");
+        signalLeg->SetHeader(customSignalHeader ? Form("#bf{%s}", resolvedSignalHeader.Data()) : "#bf{Signal}", "L");
         if (!lxyHeader.IsNull()) {
             signalLeg->AddEntry((TObject*)nullptr, Form("#bf{%s}", lxyHeader.Data()), "h");
         }
@@ -809,7 +842,7 @@ void DataSIGNAL_VS_MC(
         signalLeg->AddEntry(h.splot, "sPlot", "lep");
         TLegend* backgroundLeg = nullptr;
         if (showBackgroundProjections) {
-            backgroundLeg = new TLegend(0.62, 0.47, 0.95, 0.64);
+            backgroundLeg = new TLegend(0.62, 0.40, 0.95, 0.57);
             backgroundLeg->SetBorderSize(0);
             backgroundLeg->SetFillStyle(0);
             backgroundLeg->SetTextFont(42);
@@ -828,8 +861,8 @@ void DataSIGNAL_VS_MC(
         cmpLabel.SetTextSize(0.040);
         if (showComparisonLabel) {
             cmpLabel.DrawLatex(0.18, 0.76,
-                               Form("#bf{sPlot-%s (%s)}", mcAgreementLabel.Data(),
-                                    systemTag.Data()));
+                               Form("#bf{sPlot-%s (%s%s)}", mcAgreementLabel.Data(),
+                                    systemTag.Data(), binLabel.Data()));
         }
         const double agreementY = showComparisonLabel ? 0.70 : 0.76;
         if (agreement.ksPValue >= 0.0) {
@@ -867,7 +900,7 @@ void DataSIGNAL_VS_MC(
         l0->SetLineColor(kOrange + 7);
         l0->Draw("SAME");
 
-        c->SaveAs(Form("%s/%s_%s_%s_compare%s.pdf", outDir.Data(), treeName.Data(), systemTag.Data(), h.tag.Data(),
+        c->SaveAs(Form("%s/%s_%s_%s_compare%s.pdf", outDir.Data(), treeName.Data(), nameTag.Data(), h.tag.Data(),
                        REWEIGHT_MC ? Form("_reweighted_%s__weight%s", reweightTag.Data(), selectedWeightParticleTag.Data()) : ""));
 
         delete l0;

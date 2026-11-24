@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <iomanip>
@@ -8,13 +9,14 @@
 #include "TCanvas.h"
 #include "TDirectory.h"
 #include "TFile.h"
-#include "TGraph.h"
+#include "TBox.h"
+#include "TGraphErrors.h"
 #include "TH1D.h"
 #include "TH1F.h"
 #include "TLatex.h"
+#include "TLegend.h"
 #include "TLine.h"
 #include "TMath.h"
-#include "TPaveText.h"
 #include "TObjString.h"
 #include "TParameter.h"
 #include "TString.h"
@@ -24,47 +26,30 @@
 
 // The cases and their mass windows, pT bins and Punzi settings, written from ML_selection/settings.py.
 #include "ML_selection/methods/ML_tmva/ml_settings.h"
+#include "../fitER/aux/uti.h"   // FitParticleLabel: the particle label of the fits
 
-// Punzi optimization of the classifier threshold for one case ("<tree>/<year>": ntmix/PbPb23,
-// ntKp/ppRef, ...), one classifier, and the FOM its hyperparameters were selected with (auc, sigeff,
-// pauc, punzi; see ML_selection/scripts/fresh_ML_scan.sh).
+// Punzi optimization of the classifier threshold of one case ("<tree>/<year>": ntmix/PbPb23_pt10y24_q20,
+// ntKp/PbPb23, ...) on the scored samples given by path, wherever they are (the framework's scored_samples/ or
+// scored outside it): the DATA, the signal MC, and their pre-cut (the selection before the classifier).
+// The trees, Punzi window and sidebands and pT bins are those of the case in ML_selection/settings.py (ml_settings.h); the
+// score branch is Prediction, the MC weight MC_WEIGHT_BRANCH; the thresholds follow the adaptive grid (LEVELS, ZOOMS).
 //
-// Inputs are the scored samples of the classifier, read from the folder of the case
-//   scored_samples/<tree>/<year>/flat_<tree>_<year>_<classifier>_<fom>_scored_{DATA,<signal kind>}.root
-// Every scored file carries a metadata/ directory written by the apply step: tree name,
-// score branch and range, MC weight, and the pre-ML cut the classifier was trained with.
-// That pre-ML cut is the pre-cut of the optimization.
+// The working point of a bin is the first threshold whose FOM reaches the statistical band of the maximum
+// (FOM + sigma >= FOM_max - sigma_max; sigma: the weighted binomial uncertainty of the MC efficiency and the Poisson one of
+// the sideband count): the loosest cut statistically compatible with the best one. Its selection is the one of the record.
 //
-// Outputs go to optimalCUT/<tree>/<year>/<classifier>_<fom>/:
-//   punzi_scan_<bin>.pdf   FOM versus threshold, one per pT bin
+// Outputs go to optimalCUT/<tree>/<year>/<tag>/ (tag: the classifier, e.g. nn_auc, xgb_external):
+//   punzi_scan_<bin>.pdf   FOM versus 1 - threshold (log axis, every scanned threshold) with its uncertainty, the band of
+//                          the maximum and the working point
 //   punzi_summary.tex      table of the optimal thresholds
-//   punzi_summary.root     metadata/ and the punziResults tree, one entry per bin,
-//                          including the full selection string for downstream code
+//   punzi_summary.root     metadata/ (the input files, trees, pre-cut, score, weight, window, sidebands and grid)
+//                          and the punziResults tree, one entry per bin with its full selection: the
+//                          record the downstream code (fitER/combinedANA/doCombinedRoofit.sh) reads
 //
 // to run, from selectionER/:
-//   root -l -b -q 'optimalCUT_X_punzi.C("ntKp/PbPb23","xgb","punzi")'
-// classifier is nn, xgb or tmva, as in fresh_ML_scan.sh and train_best_ML.sh. The Punzi window and
-// sidebands around the peak, the pT bins and the threshold grid are those of the case in
-// ML_selection/settings.py.
-//
-// Samples scored outside this framework have no metadata/ directory: set MANUAL_INPUT
-// below and give the files, trees, pre-cut, and score by hand. The classifier and fom
-// arguments then only name the output folder, e.g.
-//   root -l -b -q 'optimalCUT_X_punzi.C("ntmix/PbPb23","external","manual")'
+//   root -l -b -q 'optimalCUT_X_punzi.C("ntKp/PbPb23", "<DATA file>", "<MC file>", "<pre-cut>", "xgb_external")'
 
-// Manual input, used instead of the scored-sample metadata when MANUAL_INPUT is true.
-static const bool MANUAL_INPUT = false;
-static const TString MANUAL_DATA_FILE = "/eos/user/h/hmarques/path/to/flat_ntmix_PbPb23_scored_DATA.root";
-static const TString MANUAL_MC_FILE = "/eos/user/h/hmarques/path/to/flat_ntmix_PbPb23_scored_MC_X3872.root";
-static const TString MANUAL_DATA_TREE = "ntmix";
-static const TString MANUAL_MC_TREE = "ntmix_X3872";
-static const TString MANUAL_PRE_CUT = "((Bpt > 15) && (Bpt < 50)) && (abs(By) < 2.4) && (BQvalue < 0.15)";
-static const TString MANUAL_SCORE_BRANCH = "Prediction";
-static const double MANUAL_SCORE_MIN = 0.0;
-static const double MANUAL_SCORE_MAX = 1.0;
-static const TString MANUAL_MC_WEIGHT = "pThatreweight";
-static const TString MANUAL_MODEL = "external classifier";
-
+static const TString SCORE_BRANCH = "Prediction";
 
 struct PunziBin {
     double low;
@@ -78,121 +63,196 @@ struct PunziBin {
 struct PunziResult {
     PunziBin bin;
     TString preCut;
-    TString selection;
+    TString selection;        // with the working point
     double bestThreshold = 0.0;
     double bestRatio = -1.0;
+    double bestRatioError = 0.0;
     double bestSignalEff = 0.0;
     double bestBkg = 0.0;
+    double workingPoint = 0.0;
+    double workingPointRatio = 0.0;
+    double workingPointSignalEff = 0.0;
 };
 
-// Thresholds scanned on the classifier score: min + k * (max - min) / nSteps for k = 0 .. nSteps - 1.
-struct ScoreGrid {
-    double min;
-    double max;
-    int nSteps;
+// The adaptive threshold grid, in units of FINE_STEP: 0.01 steps over 0.01-0.99, then 0.001 steps over 0.990-0.999 and
+// 0.0001 steps over 0.9990-0.9999 while the maximum sits at the top of the previous level; the working-point candidates add
+// the zoom below the last level reached (0.980-0.990 in 0.001 steps after two levels, 0.998-0.999 in 0.0001 after three).
+static const double FINE_STEP = 0.0001;
+static const int N_FINE = 10000;   // score bins of FINE_STEP over 0-1: every threshold is a bin edge
+struct GridLevel {
+    int first;
+    int step;
+    int points;
 };
+static const std::vector<GridLevel> LEVELS = {{100, 100, 99}, {9900, 10, 10}, {9990, 1, 10}};
+static const std::vector<GridLevel> ZOOMS = {{9800, 10, 11}, {9980, 1, 11}};
 
 // The inputs shared by every pT bin.
 struct PunziInputs {
     TString system;
     MLSettings::Case settings;
-    TString classifier;
-    TString fom;
-    TString model;
+    TString tag;
     TString dataPath;
     TString mcPath;
     TTree* data;
     TTree* mc;
-    TString scoreBranch;
-    TString mcWeight;
-    TString classifierPreCut;
+    TString preCut;
     TString sidebandCut;
-    ScoreGrid grid;
 };
 
-// Weighted number of candidates passing `selection` with a score above threshold k,
-// for every threshold of the grid, filled in a single pass over the tree.
-std::vector<double> countsAboveThresholds(TTree* tree, const TString& scoreBranch,
-                                          const TString& weight, const TString& selection,
-                                          const ScoreGrid& grid)
-{
-    TH1D histogram("punziScoreHistogram", "", grid.nSteps, grid.min, grid.max);
-    tree->Project("punziScoreHistogram", scoreBranch, Form("(%s) * (%s)", weight.Data(), selection.Data()));
+// Weighted count of the candidates passing `selection` with a score above every multiple k of FINE_STEP
+// (k = 0 .. N_FINE), and their total over all scores (the efficiency denominator), from one pass over the tree.
+struct ThresholdCounts {
+    std::vector<double> above;
+    double total;
+};
 
-    std::vector<double> counts(grid.nSteps);
-    for (int k = 0; k < grid.nSteps; ++k) counts[k] = histogram.Integral(k + 1, grid.nSteps + 1);
+ThresholdCounts countsAboveThresholds(TTree* tree, const TString& weight, const TString& selection)
+{
+    TH1D histogram("punziScoreHistogram", "", N_FINE, 0.0, 1.0);
+    tree->Project("punziScoreHistogram", SCORE_BRANCH, Form("(%s) * (%s)", weight.Data(), selection.Data()));
+    ThresholdCounts counts{std::vector<double>(N_FINE + 1), histogram.Integral(0, N_FINE + 1)};
+    counts.above[N_FINE] = histogram.GetBinContent(N_FINE + 1);
+    for (int k = N_FINE - 1; k >= 0; --k) counts.above[k] = counts.above[k + 1] + histogram.GetBinContent(k + 1);
     return counts;
 }
 
+struct ScanPoint {
+    double threshold;
+    double fom;
+    double fomError;
+    double eff;
+    double bkg;
+};
+
+// The Punzi FOM on the adaptive grid with its statistical uncertainty (the weighted binomial one of the MC efficiency and
+// the Poisson one of the sideband count, propagated through FOM = eff / S_min(B)), its maximum and the working point: the
+// first threshold whose FOM reaches the statistical band of the maximum (FOM + sigma >= FOM_max - sigma_max), the loosest
+// cut statistically compatible with the best one.
 PunziResult optimizeBin(const PunziInputs& in, const PunziBin& bin, const TString& outDir, double a, double b)
 {
     PunziResult result;
     result.bin = bin;
-    result.preCut = Form("(%s) && (%s)", in.classifierPreCut.Data(), bin.cut.Data());
+    result.preCut = Form("(%s) && (%s)", in.preCut.Data(), bin.cut.Data());
 
-    const std::vector<double> signal = countsAboveThresholds(in.mc, in.scoreBranch, in.mcWeight, result.preCut, in.grid);
-    const std::vector<double> sideband = countsAboveThresholds(
-        in.data, in.scoreBranch, "1", Form("(%s) && (%s)", result.preCut.Data(), in.sidebandCut.Data()), in.grid);
+    const TString weight = MLSettings::MC_WEIGHT_BRANCH;
+    const ThresholdCounts signal = countsAboveThresholds(in.mc, weight, result.preCut);
+    const ThresholdCounts signalW2 = countsAboveThresholds(in.mc, weight + "*" + weight, result.preCut);
+    const ThresholdCounts sideband = countsAboveThresholds(
+        in.data, "1", Form("(%s) && (%s)", result.preCut.Data(), in.sidebandCut.Data()));
     const double sidebandToSignalWindow = in.settings.punziHalfWidth / in.settings.punziSidebandWidth * 2 / in.settings.punziSides.size();
 
-    TGraph graph;
-    for (int k = 0; k < in.grid.nSteps; ++k) {
-        const double sigEff = signal[k] / signal[0];
-        if (!(sigEff > 0.0)) continue;
-
-        const double threshold = in.grid.min + k * (in.grid.max - in.grid.min) / in.grid.nSteps;
-        const double bkg = sideband[k] * sidebandToSignalWindow;
-        const double sqrtB = TMath::Sqrt(bkg);
-        const double fom = sigEff / (b * b / 2.0 + a * sqrtB + b / 2.0 * TMath::Sqrt(b * b + 4.0 * a * sqrtB + 4.0 * bkg));
-        if (!std::isfinite(fom) || sideband[k] < MLSettings::PUNZI_MIN_BACKGROUND) continue;
-
-        graph.SetPoint(graph.GetN(), threshold, fom);
-        if (fom > result.bestRatio) {
-            result.bestRatio = fom;
-            result.bestThreshold = threshold;
-            result.bestSignalEff = sigEff;
-            result.bestBkg = bkg;
+    // the points of the thresholds k of a grid level with at least PUNZI_MIN_BACKGROUND sideband candidates
+    auto scan = [&](const GridLevel& level, std::map<int, ScanPoint>& points) {
+        for (int i = 0; i < level.points; ++i) {
+            const int k = level.first + i * level.step;
+            const double eff = signal.above[k] / signal.total;
+            if (sideband.above[k] < MLSettings::PUNZI_MIN_BACKGROUND || !(eff > 0.0)) continue;
+            const double effError = TMath::Sqrt(signalW2.above[k] * (1.0 - eff) * (1.0 - eff)
+                                                + (signalW2.total - signalW2.above[k]) * eff * eff) / signal.total;
+            const double bkg = sideband.above[k] * sidebandToSignalWindow;
+            const double bkgError = TMath::Sqrt(sideband.above[k]) * sidebandToSignalWindow;
+            const double sqrtB = TMath::Sqrt(bkg);
+            const double root = TMath::Sqrt(b * b + 4.0 * a * sqrtB + 4.0 * bkg);
+            const double sMin = b * b / 2.0 + a * sqrtB + b / 2.0 * root;
+            const double dSMin = a / (2.0 * sqrtB) + b * (a / sqrtB + 2.0) / (2.0 * root);
+            points[k] = {k * FINE_STEP, eff / sMin, std::hypot(effError / sMin, eff * dSMin * bkgError / (sMin * sMin)), eff, bkg};
+        }
+    };
+    // the maximum on the main levels (ties: the smallest threshold), refined while it sits at the top of a level
+    std::map<int, ScanPoint> main;
+    int best = 0;
+    size_t levels = 0;
+    for (const GridLevel& level : LEVELS) {
+        scan(level, main);
+        ++levels;
+        for (const auto& [k, point] : main) if (!main.count(best) || point.fom > main.at(best).fom) best = k;
+        if (best != level.first + (level.points - 1) * level.step) break;
+    }
+    std::map<int, ScanPoint> candidates = main;
+    if (levels > 1) scan(ZOOMS[levels - 2], candidates);
+    const ScanPoint& max = main.at(best);
+    const double bandLow = max.fom - max.fomError;
+    const double bandHigh = max.fom + max.fomError;
+    const ScanPoint* wp = nullptr;
+    for (const auto& [k, point] : candidates) {
+        if (point.fom + point.fomError >= bandLow) {
+            wp = &point;
+            break;
         }
     }
-    result.selection = Form("(%s) && (%s > %.3f)", result.preCut.Data(), in.scoreBranch.Data(), result.bestThreshold);
+    result.bestThreshold = max.threshold;
+    result.bestRatio = max.fom;
+    result.bestRatioError = max.fomError;
+    result.bestSignalEff = max.eff;
+    result.bestBkg = max.bkg;
+    result.workingPoint = wp->threshold;
+    result.workingPointRatio = wp->fom;
+    result.workingPointSignalEff = wp->eff;
+    result.selection = Form("(%s) && (%s > %g)", result.preCut.Data(), SCORE_BRANCH.Data(), result.workingPoint);
 
-    const double yMin = 0.0;
-    const double yMax = 1.2 * result.bestRatio;
+    // every scanned threshold, at x = 1 - threshold on a log axis: each grid level (0.01 / 0.001 / 0.0001) one decade
+    std::vector<double> thresholds, foms, fomErrors;
+    for (const auto& [k, point] : candidates) {
+        thresholds.push_back(1.0 - point.threshold);
+        foms.push_back(point.fom);
+        fomErrors.push_back(point.fomError);
+    }
 
+    // the points with their uncertainties (no line), the band of the maximum and the working point
+    double yLow = bandLow, yHigh = bandHigh;
+    for (size_t i = 0; i < foms.size(); ++i) {
+        yLow = std::min(yLow, foms[i] - fomErrors[i]);
+        yHigh = std::max(yHigh, foms[i] + fomErrors[i]);
+    }
+    const double yMin = std::max(0.0, yLow - 0.05 * (yHigh - yLow));
+    const double yMax = yHigh + 0.60 * (yHigh - yLow);
     TCanvas c(Form("c_%s", bin.fileTag.Data()), "", 800, 600);
     c.SetLeftMargin(0.14);
-    TH1F* frame = c.DrawFrame(in.grid.min, yMin, in.grid.max, yMax);
-    frame->SetTitle(Form(" ; %s (%s); FOM", in.scoreBranch.Data(), in.classifier.Data()));
+    const double xMin = 0.5 * *std::min_element(thresholds.begin(), thresholds.end());
+    c.SetLogx();
+    TH1F* frame = c.DrawFrame(xMin, yMin, 1.0, yMax);
+    frame->SetTitle(" ; 1 #minus ML score; Punzi FOM");
+    TBox band(xMin, bandLow, 1.0, bandHigh);
+    band.SetFillColorAlpha(kAzure - 9, 0.5);
+    band.SetLineWidth(0);
+    band.Draw();
+    TGraphErrors graph(foms.size(), thresholds.data(), foms.data(), nullptr, fomErrors.data());
     graph.SetMarkerStyle(20);
-    graph.Draw("LP SAME");
+    graph.SetMarkerSize(0.8);
+    graph.SetMarkerColor(kAzure + 2);
+    graph.SetLineColor(kAzure + 2);
+    graph.Draw("P SAME");
+    TLine wpLine(1.0 - result.workingPoint, yMin, 1.0 - result.workingPoint, yMax);
+    wpLine.SetLineStyle(2);
+    wpLine.SetLineWidth(2);
+    wpLine.SetLineColor(kOrange + 1);
+    wpLine.Draw();
 
-    TLine bestLine(result.bestThreshold, yMin, result.bestThreshold, result.bestRatio);
-    bestLine.SetLineStyle(2);
-    bestLine.SetLineWidth(2);
-    bestLine.Draw();
+    TLegend legend(0.55, 0.70, 0.84, 0.88);
+    legend.SetBorderSize(0);
+    legend.SetFillStyle(0);
+    legend.SetTextSize(0.032);
+    legend.AddEntry(&graph, "Punzi FOM", "pe");
+    legend.AddEntry(&band, "Max FOM Stat. Unc.", "f");
+    legend.AddEntry(&wpLine, "Working point", "l");
+    legend.Draw();
 
     TLatex label;
     label.SetNDC();
     label.SetTextFont(42);
     label.SetTextSize(0.035);
-    label.DrawLatex(0.16, 0.86, Form("%s, %s (%s)", in.system.Data(), in.classifier.Data(), in.fom.Data()));
+    label.DrawLatex(0.16, 0.86, FitParticleLabel(in.settings.inputs.at("signal").tree) + " " + in.settings.year);
     label.DrawLatex(0.16, 0.81, bin.plotLabel);
-    label.DrawLatex(0.16, 0.76, Form("Best threshold = %.3f", result.bestThreshold));
-
-    // The sample name in a box at the top right corner, as on every figure of the ML selection.
-    TPaveText sampleBox(0.85, 0.935, 0.995, 0.995, "NDC");
-    sampleBox.SetFillColor(kWhite);
-    sampleBox.SetLineColor(kGray + 1);
-    sampleBox.SetBorderSize(1);
-    sampleBox.SetTextFont(62);
-    sampleBox.SetTextSize(0.035);
-    sampleBox.AddText(in.system);
-    sampleBox.Draw();
+    label.DrawLatex(0.16, 0.76, Form("Maximum %g", result.bestThreshold));
+    label.DrawLatex(0.16, 0.71, Form("Working point %g", result.workingPoint));
 
     c.SaveAs(Form("%s/punzi_scan_%s.pdf", outDir.Data(), bin.fileTag.Data()));
-    std::cout << Form("%s %s %s: best threshold = %.3f, FOM = %.6f, signal eff. = %.4f, bkg = %.1f",
-                      in.system.Data(), in.classifier.Data(), bin.plotLabel.Data(),
-                      result.bestThreshold, result.bestRatio, result.bestSignalEff, result.bestBkg)
+    std::cout << Form("%s %s %s: maximum %g (FOM %.6f +- %.6f, signal eff. %.4f, bkg %.1f), working point %g "
+                      "(FOM %.6f, signal eff. %.4f)",
+                      in.system.Data(), in.tag.Data(), bin.plotLabel.Data(), result.bestThreshold, result.bestRatio,
+                      result.bestRatioError, result.bestSignalEff, result.bestBkg, result.workingPoint,
+                      result.workingPointRatio, result.workingPointSignalEff)
               << std::endl;
 
     return result;
@@ -201,7 +261,7 @@ PunziResult optimizeBin(const PunziInputs& in, const PunziBin& bin, const TStrin
 void writeSummaryTable(const TString& outDir, const PunziInputs& in, const std::vector<PunziResult>& results)
 {
     std::ofstream out(Form("%s/punzi_summary.tex", outDir.Data()));
-    out << std::fixed << std::setprecision(4);
+    out << std::fixed << std::setprecision(5);
     out << "\\documentclass{article}\n";
     out << "\\usepackage{geometry}\n";
     out << "\\usepackage{booktabs}\n";
@@ -209,16 +269,16 @@ void writeSummaryTable(const TString& outDir, const PunziInputs& in, const std::
     out << "\\begin{document}\n";
     out << "\\begin{center}\n";
     out << "\\small\n";
-    out << in.system << ", " << in.classifier << " (" << in.fom << ")\\\\[4pt]\n";
-    out << "\\begin{tabular}{c|c|c|c|c}\n";
+    out << in.system << ", " << in.tag << "\\\\[4pt]\n";
+    out << "\\begin{tabular}{c|c|c|c|c|c}\n";
     out << "\\toprule\n";
-    out << "Bin ($p_{T}$ [GeV/c]) & Best threshold & Punzi FOM & Signal eff. & Bkg. estimate \\\\ \\midrule\n";
+    out << "Bin ($p_{T}$ [GeV/c]) & Maximum & Punzi FOM & Working point & WP signal eff. & WP FOM \\\\ \\midrule\n";
     for (const auto& result : results) {
         out << Form("%.1f--%.1f%s", result.bin.low, result.bin.high, result.bin.inclusive ? " (incl.)" : "") << " & "
             << result.bestThreshold << " & "
-            << result.bestRatio << " & "
-            << result.bestSignalEff << " & "
-            << result.bestBkg << " \\\\\n";
+            << result.bestRatio << " $\\pm$ " << result.bestRatioError << " & "
+            << result.workingPoint << " & "
+            << result.workingPointSignalEff << " & " << result.workingPointRatio << " \\\\\n";
     }
     out << "\\bottomrule\n";
     out << "\\end{tabular}\n";
@@ -236,20 +296,22 @@ void writeRootSummary(const TString& outDir, const PunziInputs& in,
         TObjString text(value);
         meta->WriteTObject(&text, key);
     };
-    put("input", MANUAL_INPUT ? "manual (MANUAL_INPUT in optimalCUT_X_punzi.C)" : "scored-sample metadata");
-    put("classifier", in.classifier);
     put("sample", in.settings.tree + "/" + in.settings.year);
-    put("fom", in.fom);
-    put("model", in.model);
+    put("tag", in.tag);
     put("data_file", in.dataPath);
     put("mc_file", in.mcPath);
     put("data_tree", in.data->GetName());
     put("mc_tree", in.mc->GetName());
-    put("score_branch", in.scoreBranch);
-    put("mc_weight", in.mcWeight);
-    put("pre_cut", in.classifierPreCut);
+    put("score_branch", SCORE_BRANCH);
+    put("mc_weight", MLSettings::MC_WEIGHT_BRANCH);
+    put("pre_cut", in.preCut);
     put("sideband_cut", in.sidebandCut);
     put("signal_window", Form("|Bmass - %.5f| < %.4f", in.settings.peak, in.settings.punziHalfWidth));
+    put("threshold_grid", "adaptive: 0.01 steps over 0.01-0.99, 0.001 over 0.990-0.999 and 0.0001 over 0.9990-0.9999 while "
+                          "the maximum sits at the top of the previous level; working-point candidates add the zoom "
+                          "0.980-0.990 (0.001) or 0.998-0.999 (0.0001)");
+    put("working_point", "the first threshold whose FOM + sigma reaches FOM_max - sigma_max (sigma: MC efficiency "
+                         "binomial and sideband Poisson); selection uses it");
     TParameter<double> aParameter("a", a);
     TParameter<double> bParameter("b", b);
     meta->WriteTObject(&aParameter);
@@ -266,8 +328,12 @@ void writeRootSummary(const TString& outDir, const PunziInputs& in,
     Bool_t inclusive = false;
     double optimalThreshold = 0.0;
     double punziFOM = 0.0;
+    double punziFOMError = 0.0;
     double signalEfficiency = 0.0;
     double backgroundEstimate = 0.0;
+    double workingPoint = 0.0;
+    double workingPointFOM = 0.0;
+    double workingPointSignalEfficiency = 0.0;
 
     summary.Branch("binCut", &binCut);
     summary.Branch("preCut", &preCut);
@@ -277,8 +343,12 @@ void writeRootSummary(const TString& outDir, const PunziInputs& in,
     summary.Branch("inclusive", &inclusive);
     summary.Branch("optimalThreshold", &optimalThreshold);
     summary.Branch("punziFOM", &punziFOM);
+    summary.Branch("punziFOMError", &punziFOMError);
     summary.Branch("signalEfficiency", &signalEfficiency);
     summary.Branch("backgroundEstimate", &backgroundEstimate);
+    summary.Branch("workingPoint", &workingPoint);
+    summary.Branch("workingPointFOM", &workingPointFOM);
+    summary.Branch("workingPointSignalEfficiency", &workingPointSignalEfficiency);
 
     for (const auto& result : results) {
         binCut = result.bin.cut;
@@ -289,8 +359,12 @@ void writeRootSummary(const TString& outDir, const PunziInputs& in,
         inclusive = result.bin.inclusive;
         optimalThreshold = result.bestThreshold;
         punziFOM = result.bestRatio;
+        punziFOMError = result.bestRatioError;
         signalEfficiency = result.bestSignalEff;
         backgroundEstimate = result.bestBkg;
+        workingPoint = result.workingPoint;
+        workingPointFOM = result.workingPointRatio;
+        workingPointSignalEfficiency = result.workingPointSignalEff;
         summary.Fill();
     }
 
@@ -300,7 +374,7 @@ void writeRootSummary(const TString& outDir, const PunziInputs& in,
 
 // a is the discovery Z-score; b is the power/exclusion Z-score (settings.py PUNZI_A and PUNZI_B:
 // 5-sigma discovery with the approximate 2-sigma exclusion convention).
-void optimalCUT_X_punzi(TString caseName = "ntmix/PbPb23", TString classifier = "xgb", TString fom = "punzi",
+void optimalCUT_X_punzi(TString caseName, TString dataFile, TString mcFile, TString preCut, TString tag,
                         double a = MLSettings::PUNZI_A, double b = MLSettings::PUNZI_B)
 {
     gStyle->SetOptStat(0);
@@ -311,41 +385,14 @@ void optimalCUT_X_punzi(TString caseName = "ntmix/PbPb23", TString classifier = 
     in.settings = MLSettings::CASES.at(caseName);
     const MLSettings::Case &c = in.settings;
     in.system = c.tree + " " + c.year;
-    in.classifier = classifier;
-    in.fom = fom;
-    TFile* fileData = nullptr;
-    TFile* fileX = nullptr;
-    if (MANUAL_INPUT) {
-        std::cout << "Manual input (MANUAL_INPUT = true): scored-sample metadata is not read" << std::endl;
-        in.dataPath = MANUAL_DATA_FILE;
-        in.mcPath = MANUAL_MC_FILE;
-        fileData = TFile::Open(in.dataPath);
-        fileX = TFile::Open(in.mcPath);
-        in.data = fileData->Get<TTree>(MANUAL_DATA_TREE);
-        in.mc = fileX->Get<TTree>(MANUAL_MC_TREE);
-        in.model = MANUAL_MODEL;
-        in.scoreBranch = MANUAL_SCORE_BRANCH;
-        in.mcWeight = MANUAL_MC_WEIGHT;
-        in.classifierPreCut = MANUAL_PRE_CUT;
-        in.grid.min = MANUAL_SCORE_MIN;
-        in.grid.max = MANUAL_SCORE_MAX;
-    } else {
-        const TString stem = Form("%s/scored_samples/%s/%s/flat_%s_%s_%s_%s_scored_", macroDir.Data(), c.tree.Data(),
-                                  c.year.Data(), c.tree.Data(), c.year.Data(), classifier.Data(), fom.Data());
-        in.dataPath = stem + c.inputs.at("data").kind + ".root";
-        in.mcPath = stem + c.inputs.at("signal").kind + ".root";
-        fileData = TFile::Open(in.dataPath);
-        fileX = TFile::Open(in.mcPath);
-        in.data = fileData->Get<TTree>(fileData->Get<TObjString>("metadata/tree")->GetString());
-        in.mc = fileX->Get<TTree>(fileX->Get<TObjString>("metadata/tree")->GetString());
-        in.model = fileData->Get<TObjString>("metadata/model")->GetString();
-        in.scoreBranch = fileData->Get<TObjString>("metadata/score_branch")->GetString();
-        in.mcWeight = fileX->Get<TObjString>("metadata/mc_weight")->GetString();
-        in.classifierPreCut = fileData->Get<TObjString>("metadata/pre_cut")->GetString();
-        in.grid.min = fileData->Get<TObjString>("metadata/score_min")->GetString().Atof();
-        in.grid.max = fileData->Get<TObjString>("metadata/score_max")->GetString().Atof();
-    }
-    in.grid.nSteps = TMath::Nint((in.grid.max - in.grid.min) / c.thresholdStep);
+    in.tag = tag;
+    in.dataPath = dataFile;
+    in.mcPath = mcFile;
+    in.preCut = preCut;
+    TFile* fileData = TFile::Open(dataFile);
+    TFile* fileMC = TFile::Open(mcFile);
+    in.data = fileData->Get<TTree>(c.inputs.at("data").tree);
+    in.mc = fileMC->Get<TTree>(c.inputs.at("signal").tree);
     std::cout << "Reading " << in.system << " data sample: " << in.dataPath << std::endl;
     std::cout << "Reading " << c.inputs.at("signal").label << " sample: " << in.mcPath << std::endl;
 
@@ -380,17 +427,15 @@ void optimalCUT_X_punzi(TString caseName = "ntmix/PbPb23", TString classifier = 
                 fileTag});
     }
 
-    const TString outDir = Form("%s/optimalCUT/%s/%s/%s_%s", macroDir.Data(), c.tree.Data(), c.year.Data(), classifier.Data(), fom.Data());
+    const TString outDir = Form("%s/optimalCUT/%s/%s/%s", macroDir.Data(), c.tree.Data(), c.year.Data(), tag.Data());
     gSystem->mkdir(outDir, true);
 
-    std::cout << "Classifier: " << classifier << ", model " << in.model << std::endl;
     std::cout << Form("Using Punzi FOM = signal_eff / S_min(B), with a = %.1f and b = %.1f", a, b) << std::endl;
-    std::cout << "Signal efficiency is weighted with " << in.mcWeight << std::endl;
-    std::cout << Form("Scanning %s from %.2f to %.2f in steps of %g", in.scoreBranch.Data(), in.grid.min,
-                      in.grid.max, c.thresholdStep) << std::endl;
+    std::cout << "Signal efficiency is weighted with " << MLSettings::MC_WEIGHT_BRANCH << std::endl;
+    std::cout << "Scanning " << SCORE_BRANCH << " on the adaptive grid (0.01 / 0.001 / 0.0001)" << std::endl;
     std::cout << Form("Using peak mass = %.5f GeV, signal window = +-%.1f MeV, sidebands: %s",
                       mass, 1000 * c.punziHalfWidth, in.sidebandCut.Data()) << std::endl;
-    std::cout << "Using classifier pre-cut: " << in.classifierPreCut << std::endl;
+    std::cout << "Using pre-cut: " << in.preCut << std::endl;
 
     std::vector<PunziResult> results;
     for (const auto& bin : bins) {
@@ -400,5 +445,5 @@ void optimalCUT_X_punzi(TString caseName = "ntmix/PbPb23", TString classifier = 
     writeRootSummary(outDir, in, results, a, b);
 
     fileData->Close();
-    fileX->Close();
+    fileMC->Close();
 }

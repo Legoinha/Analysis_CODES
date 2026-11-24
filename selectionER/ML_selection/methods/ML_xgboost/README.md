@@ -20,9 +20,10 @@ fail when an input is wrong.
 - `run_optuna_batch.sh`: sets up the LCG view and runs a Python script on Condor.
 - `submit_optuna.sub`: 250 Optuna Condor processes per case.
 
-Signal MC uses `pThatreweight`, DATA unit weights; both classes are normalized to equal total weight
-before the train/validation/test split, and early stopping uses the validation split. The saved model
-holds the trees up to the best iteration. Model selection (split, FOMs, overtraining test) is shared by
+Signal MC uses `pThatreweight`, DATA unit weights; both classes are normalized to equal total weight.
+A training is `settings.K_FOLDS` (5) fold models, each stopped early on its validation fold; a saved model
+(`xgb_X3872_vs_sideband_fold<k>.json`) holds the trees up to its best iteration. XGBoost has no mass
+penalty: it is the reference of what the NN's decorrelation costs. Model selection (split, FOMs, overtraining test) is shared by
 the three methods and described in `selectionER/README.md`.
 
 ## Environment on lxplus
@@ -67,10 +68,11 @@ python XGB_apply.py --case ntKp/PbPb23 --fom auc --kind all     # or one kind: D
 The scorer reads each input in `250 MB` chunks, keeps all original branches, adds `Prediction` in
 [0, 1], and writes `selectionER/scored_samples/<tree>/<year>/flat_<tree>_<year>_xgb_<fom>_scored_<KIND>.root`
 (`--scored-dir` overrides the folder), with the `metadata/` directory of all three methods (see
-`selectionER/README.md`). `_dc` inputs are computed from their base branch and `Bmass` with the maps of
-the training skims.
+`selectionER/README.md`). Each candidate is scored by the fold model of its event (`EvtNo % 5`), and the
+derived and `_log` inputs are computed from the flat branches.
 
 ## Threshold optimization
 
-From `selectionER/`: `root -l -b -q 'optimalCUT_X_punzi.C("ntKp/PbPb23","xgb","auc")'`, results in
+From `selectionER/`: `root -l -b -q 'optimalCUT_X_punzi.C("ntKp/PbPb23", "<DATA>", "<MC>", "<pre-cut>", "xgb_auc")'`,
+results in
 `optimalCUT/ntKp/PbPb23/xgb_auc/`.

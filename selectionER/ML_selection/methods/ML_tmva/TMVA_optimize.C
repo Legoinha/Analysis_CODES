@@ -32,8 +32,7 @@ void TMVA_optimize(TString caseName = "",
    // tree count in OPTIMIZE_N_TREES from the same forest. The job number
    // therefore only indexes the other four hyperparameters.
    const int gridSize = MLTMVA::OPTIMIZE_MAX_DEPTH.size() * MLTMVA::OPTIMIZE_SHRINKAGE.size() *
-                        MLTMVA::OPTIMIZE_BAGGED_SAMPLE_FRACTION.size() *
-                        MLTMVA::OPTIMIZE_MIN_NODE_SIZE_PERCENT.size();
+                        MLTMVA::OPTIMIZE_BAGGED_SAMPLE_FRACTION.size() * MLTMVA::OPTIMIZE_MIN_NODE_SIZE_PERCENT.size();
    // ML_RANDOM_SEARCH=1: the job number seeds a random draw from the RANDOM_* ranges instead.
    const bool randomSearch = TString(gSystem->Getenv("ML_RANDOM_SEARCH")) == "1";
    const std::vector<int> &checkpoints = MLTMVA::OPTIMIZE_N_TREES;

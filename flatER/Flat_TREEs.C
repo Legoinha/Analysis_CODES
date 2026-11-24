@@ -4,6 +4,7 @@
 #include <TLeaf.h>
 #include <TObjArray.h>
 #include <TVector2.h>
+#include <Math/Vector4D.h>
 #include <algorithm>
 #include <iostream>
 #include <cmath>
@@ -44,21 +45,34 @@ void Flat_TREEs( TString FILEIN="", TString NUN="", TString TREENAME="ntmix", TS
     // promptness are the rows of MCNORMFILE, sorted by threshold X. An event with generator pThat p
     // can come from every campaign j with X_j < p, so
     //     pThatreweight(p) = 1 / sum_{X_j < p} L_j,     L_j = n_gen_j / (xsec_j * filter_eff_j),
-    // with n_gen_j the Bfinder/ntGen events of the input files of campaign j (matched by
-    // path_pattern). A campaign without input files has n_gen = 0 and adds no luminosity.
+    // with n_gen_j the Bfinder/ntGen events of the input files of campaign j (matched by the longest
+    // path_pattern contained in the file path). A campaign without input files has n_gen = 0 and adds no
+    // luminosity. Campaigns with the same X (e.g. a first and an _enlarged production) add up.
+    // A campaign generated with a cut on the signal pT (optional 9th column gen_pt_min, e.g. the _enlarged
+    // samples) only covers that phase space: it counts for a candidate only if its generator pT >= gen_pt_min.
     // pThats: the threshold X of the campaign of each input file, the same for reco and gen chains.
     // --------------------------------------------------
-    struct Campaign { int pthat; TString pattern; double xsec, filterEff; Long64_t nGen = 0; int files = 0; };
+    struct Campaign { int pthat; TString pattern; double xsec, filterEff, genPtMin = 0.; Long64_t nGen = 0; int files = 0;
+                      double luminosity = 0.; };
     std::vector<Campaign> campaigns;
-    std::vector<double> cumulativeLuminosity;   // sum of L_j over the campaigns up to each one
     std::vector<Int_t> campaignPthat;           // per input file
+    bool genPtCut = false;                      // some campaign has gen_pt_min > 0
+    // 1 / sum of L_j over the campaigns that can produce generator pThat p and signal generator pT genPt
+    // (the campaigns of the lowest threshold always count, for p at or below it)
+    auto pThatWeight = [&campaigns](double p, double genPt) {
+        double luminosity = 0.;
+        for (const auto &campaign : campaigns)
+            if ((p > campaign.pthat || campaign.pthat == campaigns.front().pthat) && genPt >= campaign.genPtMin)
+                luminosity += campaign.luminosity;
+        return 1. / luminosity;
+    };
     if (isMC) {
         const TString particle = TREENAME == "ntKp" ? "bplus" : TREENAME == "ntphi" ? "bs" : TREENAME == "ntKstar" ? "bzero"
                                : PARTICLE.Contains("psi2s", TString::kIgnoreCase) ? "psi2s" : "x3872";
         const TString promptness = TREENAME != "ntmix" ? "inclusive"
                                  : PVSNP.Contains("nonprompt", TString::kIgnoreCase) ? "nonprompt" : "prompt";
-        // Columns: system,tree,particle,promptness,pthat,path_pattern,xsec_pb,filter_eff. The header and
-        // the # comments never match the system.
+        // Columns: system,tree,particle,promptness,pthat,path_pattern,xsec_pb,filter_eff[,gen_pt_min]. The header
+        // and the # comments never match the system.
         std::ifstream table(MCNORMFILE.Data());
         while (std::getline(table, line)) {
             std::replace(line.begin(), line.end(), ',', ' ');
@@ -67,6 +81,7 @@ void Flat_TREEs( TString FILEIN="", TString NUN="", TString TREENAME="ntmix", TS
             Campaign campaign;
             row >> rowSystem >> rowTree >> rowParticle >> rowPromptness >> campaign.pthat >> campaign.pattern
                 >> campaign.xsec >> campaign.filterEff;
+            if (!(row >> campaign.genPtMin)) campaign.genPtMin = 0.;
             if (rowSystem.EqualTo(SYSTEM, TString::kIgnoreCase) && rowTree.EqualTo(TREENAME, TString::kIgnoreCase) &&
                 rowParticle == particle && rowPromptness == promptness)
                 campaigns.push_back(campaign);
@@ -76,16 +91,20 @@ void Flat_TREEs( TString FILEIN="", TString NUN="", TString TREENAME="ntmix", TS
         tgen->GetEntries();   // opens every file and fills the per-file entry offsets
         for (Int_t i = 0; i < tgen->GetNtrees(); ++i) {
             const TString path = tgen->GetListOfFiles()->At(i)->GetTitle();
-            Campaign &campaign = campaigns.at(std::find_if(campaigns.begin(), campaigns.end(), [&path](const Campaign &c) {
-                return path.Contains(c.pattern, TString::kIgnoreCase); }) - campaigns.begin());
+            // longest matching pattern: X3872ToJpsiRho_prompt_pthat5_enlarged_ before X3872ToJpsiRho_prompt_pthat5_
+            std::size_t best = campaigns.size();
+            for (std::size_t j = 0; j < campaigns.size(); ++j)
+                if (path.Contains(campaigns[j].pattern, TString::kIgnoreCase) &&
+                    (best == campaigns.size() || campaigns[j].pattern.Length() > campaigns[best].pattern.Length()))
+                    best = j;
+            Campaign &campaign = campaigns.at(best);
             campaign.nGen += tgen->GetTreeOffset()[i + 1] - tgen->GetTreeOffset()[i];
             ++campaign.files;
             campaignPthat.push_back(campaign.pthat);
         }
-        double luminosity = 0.;
-        for (const auto &campaign : campaigns) {
-            luminosity += campaign.nGen / (campaign.xsec * campaign.filterEff);
-            cumulativeLuminosity.push_back(luminosity);
+        for (auto &campaign : campaigns) {
+            campaign.luminosity = campaign.nGen / (campaign.xsec * campaign.filterEff);
+            genPtCut = genPtCut || campaign.genPtMin > 0.;
         }
 
         std::cout << "MC normalization table: " << MCNORMFILE << std::endl;
@@ -96,9 +115,10 @@ void Flat_TREEs( TString FILEIN="", TString NUN="", TString TREENAME="ntmix", TS
                       << "  xsec(pb)=" << campaigns[k].xsec
                       << "  filterEff=" << campaigns[k].filterEff
                       << "  nGen=" << campaigns[k].nGen
-                      << "  L=" << campaigns[k].nGen / (campaigns[k].xsec * campaigns[k].filterEff)
-                      << "  weight for events in this pThat range=" << std::setprecision(12)
-                      << 1. / cumulativeLuminosity[k] << std::setprecision(6) << std::endl;
+                      << "  genPtMin=" << campaigns[k].genPtMin
+                      << "  L=" << campaigns[k].luminosity
+                      << "  weight for events in this pThat range (any gen pT)=" << std::setprecision(12)
+                      << pThatWeight(campaigns[k].pthat + 0.5, 1e30) << std::setprecision(6) << std::endl;
         }
     }
 
@@ -207,6 +227,10 @@ void Flat_TREEs( TString FILEIN="", TString NUN="", TString TREENAME="ntmix", TS
     static Float_t Bdoublety[MAXCAND];
     static Float_t Bnorm_trk1Dz[MAXCAND];
     static Float_t Bnorm_trk2Dz[MAXCAND];
+    // Tracks with the nominal event-multiplicity selection (nChargedTracks_UNCORR) within dR < 0.3 / 0.5 of the
+    // candidate, excluding its own tracks (Bfinder 122d82a)
+    static Int_t Bdr3_mult[MAXCAND];
+    static Int_t Bdr5_mult[MAXCAND];
 
     tin->SetBranchAddress("Bsize", &Bsize);
     tin->SetBranchAddress("RunNo", &RunNo);
@@ -233,9 +257,30 @@ void Flat_TREEs( TString FILEIN="", TString NUN="", TString TREENAME="ntmix", TS
     tin->SetBranchAddress("nChargedTracks_LOOSE", &nChargedTracks_LOOSE);
     tin->SetBranchAddress("nChargedTracks_TIGHT", &nChargedTracks_TIGHT);
     setOptionalBranch("nChargedTracks_UNCORR", &nChargedTracks_UNCORR);
+    // Per-candidate version: if absent, every candidate keeps the value -1.
+    const auto setOptionalArrayBranch = [&](const char *name, Int_t *address) {
+        std::fill(address, address + MAXCAND, -1);
+        if (tin->GetBranch(name)) tin->SetBranchAddress(name, address);
+        else std::cout << "Branch " << name << " not in input: filled with -1" << std::endl;
+    };
+    setOptionalArrayBranch("Bdr3_mult", Bdr3_mult);
+    setOptionalArrayBranch("Bdr5_mult", Bdr5_mult);
     tin->SetBranchAddress("CentBin", &CentBin);
     Float_t pthat = 0.;
     if (isMC) tin->SetBranchAddress("pthat", &pthat);
+    // with gen_pt_min campaigns: generator pT of the signal, from ntGen of the same event (same files and entries)
+    static Int_t BgenIndex[MAXCAND];
+    static Float_t GptReco[MAXCAND];
+    static Int_t GisSignalReco[MAXCAND];
+    Int_t GsizeReco = 0;
+    if (genPtCut) {
+        tin->SetBranchAddress("BgenIndex", BgenIndex);
+        tgen->SetBranchStatus("*", 0);
+        for (const char *name : {"Gsize", "Gpt", "GisSignal"}) tgen->SetBranchStatus(name, 1);
+        tgen->SetBranchAddress("Gsize", &GsizeReco);
+        tgen->SetBranchAddress("Gpt", GptReco);
+        tgen->SetBranchAddress("GisSignal", GisSignalReco);
+    }
     tin->SetBranchAddress("Bindex", Bindex);
     tin->SetBranchAddress("Bmass", Bmass);
     tin->SetBranchAddress("BvtxX", BvtxX);
@@ -338,7 +383,7 @@ void Flat_TREEs( TString FILEIN="", TString NUN="", TString TREENAME="ntmix", TS
     float Bmu1p_out, Bmu2p_out, Bchi2ndf_out, BsvpvDistance_out, BsvpvDisErr_out, Bnorm_svpvDistance_out;
     float Btrk1Eta_out, Btrk2Eta_out, Btrk1Phi_out, Btrk2Phi_out, Btrk1PtErr_out, Btrk2PtErr_out;
     float BujvProb_out, Bmu1pt_out, Bmu2pt_out, Bnorm_trk1Dz_out, Bnorm_trk2Dz_out;
-    float Bmu1eta_out, Bmu2eta_out, Bmu1phi_out, Bmu2phi_out;
+    float Bmu1eta_out, Bmu2eta_out, Bmu1phi_out, Bmu2phi_out, Bmumumass_out;
     float Bujpt_out, Bujeta_out, Bujphi_out, Bujlxy_out;
     float Btrk1Dz1_out, Btrk2Dz1_out, Btrk1DzError1_out, Btrk2DzError1_out;
     float Btrk1Dxy1_out, Btrk2Dxy1_out, Btrk1DxyError1_out, Btrk2DxyError1_out;
@@ -350,6 +395,7 @@ void Flat_TREEs( TString FILEIN="", TString NUN="", TString TREENAME="ntmix", TS
     bool Bmu1SoftMuID_out, Bmu2SoftMuID_out, Bmu1HybridSoftMuID_out, Bmu2HybridSoftMuID_out;
     bool Bmu1isAcc_out, Bmu2isAcc_out, Btrk1highPurity_out, Btrk2highPurity_out;
     int CentBin_out;
+    int Bdr3_mult_out, Bdr5_mult_out;
     // The trk1/trk2 and mu1/mu2 labels are not ordered, so these symmetric versions are kept
     // too: pT-ordered values, pT fractions of the B, and the largest and smallest Delta R and
     // |eta|. Muon Delta R is to the J/psi, like Btrk1dR and Btrk2dR. ntKp has one track only.
@@ -391,6 +437,9 @@ void Flat_TREEs( TString FILEIN="", TString NUN="", TString TREENAME="ntmix", TS
     tout->Branch("BtrkPtimb", &BtrkPtimb_out, "BtrkPtimb/F");
     tout->Branch("Btktkpt", &Btktkpt_out, "Btktkpt/F");
     tout->Branch("Bujmass", &Bujmass_out, "Bujmass/F");
+    // The invariant mass of the two muons (Bujmass is that of the J/psi vertex fit): the Bmumumass of the
+    // Run 2 Bfinder, which the Run 3 one does not store; the 2018 preselection held |Bmumumass - m_J/psi| < 0.05.
+    tout->Branch("Bmumumass", &Bmumumass_out, "Bmumumass/F");
     tout->Branch("BujvProb", &BujvProb_out, "BujvProb/F");
     tout->Branch("Bnorm_svpvDistance_2D", &Bnorm_svpvDistance_2D_out, "Bnorm_svpvDistance_2D/F");
     tout->Branch("BsvpvDistance_2D", &BsvpvDistance_2D_out, "BsvpvDistance_2D/F");
@@ -405,6 +454,8 @@ void Flat_TREEs( TString FILEIN="", TString NUN="", TString TREENAME="ntmix", TS
     tout->Branch("Bnorm_trk1Dxy", &Bnorm_trk1Dxy_out, "Bnorm_trk1Dxy/F");
     tout->Branch("Bnorm_trk2Dxy", &Bnorm_trk2Dxy_out, "Bnorm_trk2Dxy/F");
     tout->Branch("Balpha", &Balpha_out, "Balpha/F");
+    tout->Branch("Bdr3_mult", &Bdr3_mult_out, "Bdr3_mult/I");
+    tout->Branch("Bdr5_mult", &Bdr5_mult_out, "Bdr5_mult/I");
     tout->Branch("Bdtheta", &Bdtheta_out, "Bdtheta/F");
     tout->Branch("Bcos_dtheta", &Bcos_dtheta_out, "Bcos_dtheta/F");
     tout->Branch("Btktkmass", &Btktkmass_out, "Btktkmass/F");
@@ -528,11 +579,18 @@ void Flat_TREEs( TString FILEIN="", TString NUN="", TString TREENAME="ntmix", TS
                       << " (" << (100.0*ev/nentries) << "%)" << std::endl;
         }
         tin->GetEntry(ev);
+        Double_t eventWeight = 1.;   // event level: generator pT of the hardest signal of the event
         if (isMC) {
             pThats_out = campaignPthat[tin->GetTreeNumber()];
-            std::size_t k = 0;
-            while (k + 1 < campaigns.size() && pthat > campaigns[k + 1].pthat) ++k;
-            pThatreweight_out = 1. / cumulativeLuminosity[k];
+            double eventGenPt = 1e30;
+            if (genPtCut) {
+                tgen->GetEntry(ev);
+                eventGenPt = 0.;
+                for (int g = 0; g < GsizeReco; ++g)
+                    if (TREENAME != "ntmix" || GisSignalReco[g] == 7) eventGenPt = std::max(eventGenPt, (double)GptReco[g]);
+            }
+            eventWeight = pThatWeight(pthat, eventGenPt);
+            pThatreweight_out = eventWeight;
         }
 
         // Event-level variables
@@ -649,6 +707,8 @@ void Flat_TREEs( TString FILEIN="", TString NUN="", TString TREENAME="ntmix", TS
             Bnorm_trk1Dxy_out = Bnorm_trk1Dxy[i];
             Bnorm_trk2Dxy_out = Bnorm_trk2Dxy[i];
             Balpha_out  = Balpha[i];
+            Bdr3_mult_out = Bdr3_mult[i];
+            Bdr5_mult_out = Bdr5_mult[i];
             BtktkvProb_out = BtktkvProb[i];
             Bdtheta_out = Bdtheta[i];
             Bcos_dtheta_out = Bcos_dtheta[i];
@@ -725,12 +785,18 @@ void Flat_TREEs( TString FILEIN="", TString NUN="", TString TREENAME="ntmix", TS
             BmuMaxdR_out = std::max(mu1dR, mu2dR);
             BmuMindR_out = std::min(mu1dR, mu2dR);
             BmuMaxAbsEta_out = std::max(std::abs(Bmu1eta_out), std::abs(Bmu2eta_out));
+            Bmumumass_out = (ROOT::Math::PtEtaPhiMVector(Bmu1pt_out, Bmu1eta_out, Bmu1phi_out, MUON_MASS)
+                           + ROOT::Math::PtEtaPhiMVector(Bmu2pt_out, Bmu2eta_out, Bmu2phi_out, MUON_MASS)).M();
 
             if(!std::isfinite(Bmass_out) || !std::isfinite(Bpt_out) || !std::isfinite(By_out) || !std::isfinite(Bnorm_trk1Dxy_out) ||
             !std::isfinite(CentBin_out) || !std::isfinite(Bchi2Prob_out) || !std::isfinite(Btrk1dR_out) || !std::isfinite(Bnorm_svpvDistance_2D_out)) continue;
             ++nCandWritten_out;
+            // candidate level: generator pT of its matched signal
+            pThatreweight_out = (genPtCut && BgenIndex[i] >= 0 && BgenIndex[i] < GsizeReco)
+                              ? pThatWeight(pthat, GptReco[BgenIndex[i]]) : eventWeight;
             tout->Fill();
         }
+        pThatreweight_out = eventWeight;
         tevent->Fill();
     }
 
@@ -755,6 +821,7 @@ void Flat_TREEs( TString FILEIN="", TString NUN="", TString TREENAME="ntmix", TS
         static Float_t Gy[MAXCAND];
         static Int_t GisSignal[MAXCAND];
 
+        tgen->SetBranchStatus("*", 1);
         tgen->SetBranchAddress("Gsize", &Gsize);
         tgen->SetBranchAddress("GisSignal", GisSignal);
         tgen->SetBranchAddress("Gmu1eta", Gmu1eta);
@@ -798,9 +865,6 @@ void Flat_TREEs( TString FILEIN="", TString NUN="", TString TREENAME="ntmix", TS
         for (Long64_t ev=0; ev<ngen; ++ev) {
             tgen->GetEntry(ev);
             pThats_gen_out = campaignPthat[tgen->GetTreeNumber()];
-            std::size_t k = 0;
-            while (k + 1 < campaigns.size() && pthat_gen > campaigns[k + 1].pthat) ++k;
-            pThatreweight_gen_out = 1. / cumulativeLuminosity[k];
             for (int i=0; i<Gsize; ++i) {
 
                 if (TREENAME == "ntmix" && GisSignal[i] != 7) continue;               // keep only signal ntmix candidates for the selected MC sample
@@ -824,6 +888,7 @@ void Flat_TREEs( TString FILEIN="", TString NUN="", TString TREENAME="ntmix", TS
                 Gtk2eta_out = Gtk2eta[i];
                 Gpt_out = Gpt[i];
                 Gy_out  = Gy[i];
+                pThatreweight_gen_out = pThatWeight(pthat_gen, Gpt[i]);
                 tgenOut->Fill();
 
             }

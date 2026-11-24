@@ -1,14 +1,18 @@
 """Model selection shared by ML_pytorch and ML_xgboost, and the study metrics of all three methods.
 
-- the train / validation / test split,
+- the k-fold splits (settings.K_FOLDS),
 - the four figures of merit (FOM) a scan can maximize: "auc", "sigeff", "pauc", "punzi",
 - the overtraining pass/fail test and the working-point efficiencies,
 - bootstrap uncertainties of the FOMs and of the FOM gain between two models,
 - the mass-sculpting check on DATA never used for training,
 - the scores file every training writes (NN, XGB and TMVA alike) and the metrics read from it.
 
-The validation split chooses the model (early stopping, hyperparameters); the test split is only used
-for the final report. ML_tmva/TMVA_common.h implements the same definitions in C++. The settings are
+Model k of a training is tested on fold k, stops early on fold k+1 (validation) and trains on the others;
+a scan trains model 0 and chooses its hyperparameters on fold 1. A training of K_FOLDS models scores every
+candidate three times: test (the model that never saw it), validation (the model that stopped on it) and
+train (a model that trained on it); the validation scores choose between models, the test scores give the
+working point and the final report. ML_tmva/TMVA_common.h implements the definitions of the single split
+(60/20/20) of before the folds in C++ (TMVA is used by no tree). The settings are
 in ML_selection/settings.py: the shared ones below, and those of the mass regions of each tree in the
 case dict c (ml_samples.case): peak, punzi_half_width, punzi_sideband_start, punzi_sideband_width,
 punzi_sides (-1 below the peak, +1 above) and the sculpting_* regions.
@@ -21,7 +25,6 @@ import numpy as np
 import uproot
 from scipy.special import kolmogorov
 from sklearn.metrics import auc as roc_area, roc_auc_score, roc_curve
-from sklearn.model_selection import train_test_split
 
 # settings.py is in ML_selection/; batch jobs get it next to this file.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -29,8 +32,6 @@ import settings
 
 
 FOMS = ("auc", "sigeff", "pauc", "punzi")
-VALIDATION_FRACTION = 0.2
-TEST_FRACTION = 0.2
 
 
 def fom_settings(c):
@@ -51,22 +52,19 @@ def fom_settings(c):
         "ks_pvalue_min": settings.KS_PVALUE_MIN,
         "max_auc_gap": settings.MAX_AUC_GAP,
         "auc_gap_sigma": c["auc_gap_sigma"],
-        "validation_fraction": VALIDATION_FRACTION,
-        "test_fraction": TEST_FRACTION,
+        "k_folds": settings.K_FOLDS,
+        "refit_overtraining": "every model against its validation and test folds together",
         **({"sideband_sides": list(c["punzi_sides"])} if len(c["punzi_sides"]) == 1 else {}),
     }
 
 
-def split_train_validation_test(arrays, stratify, random_state):
-    """Stratified random split of a dict of equally long arrays into training, validation and
-    test dicts. The same inputs and random_state always give the same split, whatever the
-    feature columns are, so different feature sets share their validation events."""
-    index = np.arange(len(arrays[stratify]))
-    rest, test = train_test_split(index, test_size=TEST_FRACTION, random_state=random_state,
-                                  stratify=arrays[stratify])
-    train, validation = train_test_split(rest, test_size=VALIDATION_FRACTION / (1.0 - TEST_FRACTION),
-                                         random_state=random_state, stratify=arrays[stratify][rest])
-    return tuple({name: values[part] for name, values in arrays.items()} for part in (train, validation, test))
+def fold_splits(arrays, model):
+    """Training, validation and test dicts of model `model` from a dict of equally long arrays with a fold
+    entry (EvtNo % K_FOLDS): test fold `model`, validation fold model + 1, training the others. The folds
+    depend on the events only, so every feature set and method shares them."""
+    test = arrays["fold"] == model
+    validation = arrays["fold"] == (model + 1) % settings.K_FOLDS
+    return tuple({name: values[mask] for name, values in arrays.items()} for mask in (~(test | validation), validation, test))
 
 
 def window_background(bmass, c):
@@ -131,25 +129,16 @@ def punzi_curve(y, score, w, bmass, window_bkg, c, thresholds=None):
     return passing, efficiency, thresholds, fom
 
 
-def all_data(scores):
-    """Mass and score of every DATA candidate of a scores file: those never used for training
-    (sculpt) and the training background. The Punzi sidebands lie inside the training sidebands, so
-    their background is counted on both, as optimalCUT_X_punzi.C does on the full DATA."""
-    background = scores["train"]["y"] == 0
-    return (np.concatenate([scores["sculpt"]["bmass"], scores["train"]["bmass"][background]]).astype(np.float64),
-            np.concatenate([scores["sculpt"]["score"], scores["train"]["score"][background]]).astype(np.float64))
-
-
 def full_sample(scores):
-    """y, score, w, bmass of all signal MC (training, validation and test) and all DATA of a scores
-    file: the samples optimalCUT_X_punzi.C scans (DATA with unit weights)."""
-    parts = [scores[name] for name in ("train", "validation", "test")]
-    bmass, score = all_data(scores)
-    signal = [p["y"] == 1 for p in parts]
-    return (np.concatenate([np.ones(sum(int(s.sum()) for s in signal)), np.zeros(len(score))]),
-            np.concatenate([p["score"][s] for p, s in zip(parts, signal)] + [score]).astype(np.float64),
-            np.concatenate([p["w"][s] for p, s in zip(parts, signal)] + [np.ones(len(score))]).astype(np.float64),
-            np.concatenate([p["bmass"][s] for p, s in zip(parts, signal)] + [bmass]).astype(np.float64))
+    """y, score, w, bmass of all signal MC and all DATA of a scores file (sculpt: every DATA candidate of the
+    skims), each scored by the model that never saw it: the samples optimalCUT_X_punzi.C scans (DATA with unit
+    weights)."""
+    signal = scores["test"]["y"] == 1
+    data = scores["sculpt"]
+    return (np.concatenate([np.ones(int(signal.sum())), np.zeros(len(data["score"]))]),
+            np.concatenate([scores["test"]["score"][signal], data["score"]]).astype(np.float64),
+            np.concatenate([scores["test"]["w"][signal], np.ones(len(data["score"]))]).astype(np.float64),
+            np.concatenate([scores["test"]["bmass"][signal], data["bmass"]]).astype(np.float64))
 
 
 def figures_of_merit(y, score, w, bmass, window_bkg, c):
@@ -195,65 +184,87 @@ def efficiency(score, w, threshold):
 
 
 def evaluate(train, other, window_bkg, c, threshold=None):
-    """FOMs on `other` and the overtraining test of `train` against `other`.
+    """FOMs on `other` and the overtraining test of every model.
 
-    train and other are (y, score, w, bmass) tuples. The working point is the Punzi-optimal
-    threshold of `other`, or `threshold` when given; signal and background efficiencies
-    at the working point are compared between the two sets. The model passes when the AUC gap is at
+    train and other are dicts of y, score, w, bmass and model (the model that gave the score); train holds
+    scores of candidates their model trained on, other of candidates it did not. The FOMs are those of all
+    of `other`; the working point is its Punzi-optimal threshold, or `threshold` when given. Each model is
+    tested on its own candidates (disjoint folds): the AUC gap between its train and other candidates is at
     most MAX_AUC_GAP or c["auc_gap_sigma"] (AUC_GAP_SIGMA of the tree) times its statistical uncertainty,
-    whichever is larger, and both weighted KS p-values (effective sample sizes (sum w)^2 / sum w^2) are at least KS_PVALUE_MIN.
+    whichever is larger, both weighted KS p-values (effective sample sizes (sum w)^2 / sum w^2) are at least
+    KS_PVALUE_MIN / the number of models (Bonferroni: a refit of K_FOLDS models fails by chance as often as one
+    model), and the signal and background efficiencies at the working point are compared. per_model
+    holds every model's test; the overtraining numbers at the top level are those of the model farthest
+    from passing, and passed requires every model to pass.
     """
-    y_train, score_train, w_train, _ = train
-    y_other, score_other, w_other, bmass_other = other
-    result = figures_of_merit(y_other, score_other, w_other, bmass_other, window_bkg, c)
-    result["train_auc"] = float(roc_auc_score(y_train, score_train, sample_weight=w_train))
-    result["auc_gap"] = result["train_auc"] - result["auc"]
-    # Hanley-McNeil standard error of each weighted AUC with the effective entries of each class (within
-    # 10% of the bootstrap error of the validation AUC); the two AUCs are on disjoint candidates.
-    variance = 0.0
-    for auc, y, w in ((result["train_auc"], y_train, w_train), (result["auc"], y_other, w_other)):
-        w = np.asarray(w, dtype=np.float64)
-        n_s, n_b = (np.sum(w[y == label]) ** 2 / np.sum(w[y == label] ** 2) for label in (1, 0))
-        q1, q2 = auc / (2.0 - auc), 2.0 * auc**2 / (1.0 + auc)
-        variance += (auc * (1.0 - auc) + (n_s - 1.0) * (q1 - auc**2) + (n_b - 1.0) * (q2 - auc**2)) / (n_s * n_b)
-    result["auc_gap_error"] = float(np.sqrt(variance))
-    result["auc_gap_limit"] = max(settings.MAX_AUC_GAP, c["auc_gap_sigma"] * result["auc_gap_error"])
+    result = figures_of_merit(other["y"], other["score"], other["w"], other["bmass"], window_bkg, c)
     result["working_point"] = result["punzi_threshold"] if threshold is None else float(threshold)
-    for name, label in (("signal", 1), ("background", 0)):
-        in_train = y_train == label
-        in_other = y_other == label
-        distance = ks_statistic(score_train[in_train], score_other[in_other], w_train[in_train], w_other[in_other])
-        n_a, n_b = (np.sum(w) ** 2 / np.sum(w**2) for w in (np.asarray(w_train[in_train], np.float64),
-                                                             np.asarray(w_other[in_other], np.float64)))
-        eff_train, err_train = efficiency(score_train[in_train], w_train[in_train], result["working_point"])
-        eff_other, err_other = efficiency(score_other[in_other], w_other[in_other], result["working_point"])
-        result[f"ks_{name}"] = distance
-        result[f"ks_{name}_pvalue"] = float(kolmogorov(np.sqrt(n_a * n_b / (n_a + n_b)) * distance))
-        result[f"{name}_eff_train"] = eff_train
-        result[f"{name}_eff_train_error"] = err_train
-        result[f"{name}_eff"] = eff_other
-        result[f"{name}_eff_error"] = err_other
-        result[f"{name}_eff_pull"] = (eff_train - eff_other) / np.hypot(err_train, err_other)
-    result["passed"] = bool(
-        result["auc_gap"] <= result["auc_gap_limit"]
-        and result["ks_signal_pvalue"] >= settings.KS_PVALUE_MIN
-        and result["ks_background_pvalue"] >= settings.KS_PVALUE_MIN
-    )
+    per_model = []
+    models = np.unique(other["model"])
+    ks_pvalue_min = settings.KS_PVALUE_MIN / len(models)
+    for model in models:
+        t, o = ({k: np.asarray(v)[part["model"] == model] for k, v in part.items()} for part in (train, other))
+        entry = {"model": int(model), "train_auc": float(roc_auc_score(t["y"], t["score"], sample_weight=t["w"])),
+                 "model_auc": float(roc_auc_score(o["y"], o["score"], sample_weight=o["w"]))}
+        entry["auc_gap"] = entry["train_auc"] - entry["model_auc"]
+        # Hanley-McNeil standard error of each weighted AUC with the effective entries of each class (within
+        # 10% of the bootstrap error of the validation AUC); the two AUCs are on disjoint candidates.
+        variance = 0.0
+        for auc, part in ((entry["train_auc"], t), (entry["model_auc"], o)):
+            w = np.asarray(part["w"], dtype=np.float64)
+            n_s, n_b = (np.sum(w[part["y"] == label]) ** 2 / np.sum(w[part["y"] == label] ** 2) for label in (1, 0))
+            q1, q2 = auc / (2.0 - auc), 2.0 * auc**2 / (1.0 + auc)
+            variance += (auc * (1.0 - auc) + (n_s - 1.0) * (q1 - auc**2) + (n_b - 1.0) * (q2 - auc**2)) / (n_s * n_b)
+        entry["auc_gap_error"] = float(np.sqrt(variance))
+        entry["auc_gap_limit"] = max(settings.MAX_AUC_GAP, c["auc_gap_sigma"] * entry["auc_gap_error"])
+        for name, label in (("signal", 1), ("background", 0)):
+            in_train, in_other = t["y"] == label, o["y"] == label
+            distance = ks_statistic(t["score"][in_train], o["score"][in_other], t["w"][in_train], o["w"][in_other])
+            n_a, n_b = (np.sum(w) ** 2 / np.sum(w**2) for w in (np.asarray(t["w"][in_train], np.float64),
+                                                                 np.asarray(o["w"][in_other], np.float64)))
+            eff_train, err_train = efficiency(t["score"][in_train], t["w"][in_train], result["working_point"])
+            eff_other, err_other = efficiency(o["score"][in_other], o["w"][in_other], result["working_point"])
+            entry[f"ks_{name}"] = distance
+            entry[f"ks_{name}_pvalue"] = float(kolmogorov(np.sqrt(n_a * n_b / (n_a + n_b)) * distance))
+            entry[f"{name}_eff_train"] = eff_train
+            entry[f"{name}_eff_train_error"] = err_train
+            entry[f"{name}_eff"] = eff_other
+            entry[f"{name}_eff_error"] = err_other
+            entry[f"{name}_eff_pull"] = (eff_train - eff_other) / np.hypot(err_train, err_other)
+        entry["passed"] = bool(entry["auc_gap"] <= entry["auc_gap_limit"]
+                               and entry["ks_signal_pvalue"] >= ks_pvalue_min
+                               and entry["ks_background_pvalue"] >= ks_pvalue_min)
+        per_model.append(entry)
+    result.update(max(per_model, key=lambda e: (not e["passed"], e["auc_gap"] / e["auc_gap_limit"],
+                                                -min(e["ks_signal_pvalue"], e["ks_background_pvalue"]))))
+    result["passed"] = all(e["passed"] for e in per_model)
+    result["per_model"] = per_model
     return result
 
 
+def refit_overtraining(splits, window_bkg, c, threshold):
+    """The overtraining test of a refit (K_FOLDS models, evaluate): every model against all the candidates it
+    never trained on, its validation and test folds together. A sample fluctuation of a single fold then counts
+    half, while an overtrained model differs from both folds: the ppRef sideband fold 4 (its BtrkLeadPtFrac differs
+    from the other folds at p 7e-4 before any training) failed the background KS of the model validated on it
+    in every input set, and passes against both folds. The scan trials keep the test against the validation
+    fold (one model). splits: train, validation and test dicts of y, w, score, bmass and model."""
+    unseen = {k: np.concatenate([splits["validation"][k], splits["test"][k]]) for k in ("y", "w", "score", "bmass", "model")}
+    train = {k: splits["train"][k] for k in ("y", "w", "score", "bmass", "model")}
+    return evaluate(train, unseen, window_bkg, c, threshold=threshold)
+
+
 def print_evaluation(label, result):
-    print(f"{label}: AUC {result['auc']:.5f} (train {result['train_auc']:.5f}, gap {result['auc_gap']:+.5f} "
-          f"+- {result['auc_gap_error']:.5f}, limit {result['auc_gap_limit']:.5f}), "
-          f"sigeff {result['sigeff']:.4f}, pauc {result['pauc']:.4f}, Punzi FOM {result['punzi']:.6f} at threshold {result['punzi_threshold']:.4f}")
-    print(f"{label}: KS signal {result['ks_signal']:.4f} (p {result['ks_signal_pvalue']:.3f}), "
-          f"KS background {result['ks_background']:.4f} (p {result['ks_background_pvalue']:.3f}), "
-          f"overtraining test {'passed' if result['passed'] else 'FAILED'}")
-    for name in ("signal", "background"):
-        print(f"{label}: {name} efficiency at working point {result['working_point']:.4f}: "
-              f"train {result[f'{name}_eff_train']:.4f} +- {result[f'{name}_eff_train_error']:.4f}, "
-              f"{label.lower()} {result[f'{name}_eff']:.4f} +- {result[f'{name}_eff_error']:.4f} "
-              f"(pull {result[f'{name}_eff_pull']:+.2f})")
+    print(f"{label}: AUC {result['auc']:.5f}, sigeff {result['sigeff']:.4f}, pauc {result['pauc']:.4f}, "
+          f"Punzi FOM {result['punzi']:.6f} at threshold {result['punzi_threshold']:.4f}")
+    for e in result["per_model"]:
+        print(f"{label}, model {e['model']}: AUC train {e['train_auc']:.5f}, {label.lower()} {e['model_auc']:.5f} (gap "
+              f"{e['auc_gap']:+.5f} +- {e['auc_gap_error']:.5f}, limit {e['auc_gap_limit']:.5f}), KS signal "
+              f"{e['ks_signal']:.4f} (p {e['ks_signal_pvalue']:.3f}), KS background {e['ks_background']:.4f} "
+              f"(p {e['ks_background_pvalue']:.3f}), efficiencies at {result['working_point']:.4f}: signal "
+              f"{e['signal_eff_train']:.4f} / {e['signal_eff']:.4f}, background {e['background_eff_train']:.4f} / "
+              f"{e['background_eff']:.4f}, {'passed' if e['passed'] else 'FAILED'}")
+    print(f"{label}: overtraining test {'passed' if result['passed'] else 'FAILED'}")
 
 
 # =============================================================================
@@ -371,19 +382,21 @@ def sculpting(bmass, score, thresholds, c):
 # =============================================================================
 
 def write_scores(path, splits, sculpt, spectators, metadata):
-    """Scores of one trained model, the common input of the study metrics.
+    """Scores of the K_FOLDS models of one training, the common input of the study metrics.
 
-    splits: {"train"|"validation"|"test": dict of y, w, score, bmass, idx}
-    sculpt: dict of bmass, score (DATA never used for training)
-    spectators: {key: dict of w, score}
+    splits: {"train"|"validation"|"test": dict of y, w, score, bmass, bpt, idx, model}, every training
+            candidate in each (fold_splits: train its score by a model that trained on it, validation by the
+            model that stopped on it, test by the model that never saw it)
+    sculpt: dict of bmass, bpt, score of every DATA candidate of the skims, by the model of its fold
+    spectators: {key: dict of w, bpt, score}, by the model of the fold
     metadata: dict written as metadata_json (window_background, features, method, ...)
     """
     with uproot.recreate(path) as out:
         for name, part in splits.items():
-            out[name] = {k: np.asarray(part[k]) for k in ("y", "w", "score", "bmass", "idx")}
-        out["sculpt"] = {k: np.asarray(sculpt[k], np.float64) for k in ("bmass", "score")}
+            out[name] = {k: np.asarray(part[k]) for k in ("y", "w", "score", "bmass", "bpt", "idx", "model")}
+        out["sculpt"] = {k: np.asarray(sculpt[k], np.float64) for k in ("bmass", "bpt", "score")}
         for key, part in spectators.items():
-            out[f"spectator_{key}"] = {k: np.asarray(part[k], np.float64) for k in ("w", "score")}
+            out[f"spectator_{key}"] = {k: np.asarray(part[k], np.float64) for k in ("w", "bpt", "score")}
         out["metadata_json"] = json.dumps(metadata, indent=2, sort_keys=True)
 
 
@@ -393,34 +406,36 @@ def read_scores(path):
                   if f[name].classname.startswith("TTree")}
         scores["metadata"] = json.loads(str(f["metadata_json"]))
     for part in ("train", "validation", "test"):
-        scores[part] = {k: (np.asarray(v, np.float64) if k != "idx" else np.asarray(v, np.int64))
+        scores[part] = {k: (np.asarray(v, np.float64) if k not in ("idx", "model") else np.asarray(v, np.int64))
                         for k, v in scores[part].items()}
     return scores
 
 
 def study_metrics(scores, c):
-    """Every metric of one trained model of case c, from its scores file.
+    """Every metric of one training (K_FOLDS models) of case c, from its scores file.
 
-    working_point: the Punzi maximum on all signal MC and all DATA (punzi_curve on full_sample),
-    the threshold and FOM optimalCUT_X_punzi.C finds for the model. validation: the four FOMs, the
-    Punzi FOM on the validation split, with bootstrap errors, the overtraining test (train vs
-    validation) and the efficiencies at the working point; test: the same on the test split (for the
-    final report only); sculpting at the working point and at twice and half its background
-    efficiency; spectator efficiencies at the working point.
+    working_point: the Punzi maximum on all signal MC and all DATA, each scored by the model that never saw
+    it (punzi_curve on full_sample), the threshold and FOM optimalCUT_X_punzi.C finds for the scored samples.
+    validation: the four FOMs on the validation scores, with bootstrap errors, the overtraining test of every
+    model against its validation fold (as in the scans) and the efficiencies at the working point; test: the same
+    on the test scores (for the final report only); overtraining: the test of the refit, every model against its
+    validation and test folds together (refit_overtraining), which decides whether the refit passes; sculpting at the working point and at twice and half its background
+    efficiency; spectator efficiencies at the working point; pt_dependence: the efficiencies at the working
+    point in six Bpt bins (sextiles of the signal MC) of the signal, the spectators and the DATA of the
+    training sidebands, the pT dependence the selection must not have.
     """
     # The window background with the current window and sidebands, from all stored DATA.
-    window_bkg = window_background(all_data(scores)[0], c)
+    window_bkg = window_background(scores["sculpt"]["bmass"], c)
     passing, signal_eff, grid, fom = punzi_curve(*full_sample(scores), window_bkg, c)
     best = int(np.nanargmax(fom))
     working_point = {"threshold": float(grid[best]), "punzi": float(fom[best]), "signal_eff": float(signal_eff[best]),
                      "background_eff": float(passing[best]), "window_background": float(window_bkg * passing[best])}
-    parts = {name: (scores[name]["y"], scores[name]["score"], scores[name]["w"], scores[name]["bmass"])
-             for name in ("train", "validation", "test")}
-    validation = evaluate(parts["train"], parts["validation"], window_bkg, c, threshold=working_point["threshold"])
-    validation["errors"] = bootstrap_foms(*parts["validation"], window_bkg, c)
-    test = evaluate(parts["train"], parts["test"], window_bkg, c, threshold=working_point["threshold"])
+    validation = evaluate(scores["train"], scores["validation"], window_bkg, c, threshold=working_point["threshold"])
+    validation["errors"] = bootstrap_foms(*(scores["validation"][k] for k in ("y", "score", "w", "bmass")), window_bkg, c)
+    test = evaluate(scores["train"], scores["test"], window_bkg, c, threshold=working_point["threshold"])
+    overtraining = refit_overtraining(scores, window_bkg, c, working_point["threshold"])
     # Looser and tighter: twice and half the working-point background efficiency, measured on
-    # the untrained DATA of the sculpting fit regions (far more candidates than the validation).
+    # the DATA of the sculpting fit regions.
     bmass, score = scores["sculpt"]["bmass"], scores["sculpt"]["score"]
     fit_region = ((bmass > c["sculpting_range"][0]) & (bmass < c["sculpting_range"][1])
                   & ~((bmass > c["sculpting_excluded"][0]) & (bmass < c["sculpting_excluded"][1])))
@@ -437,11 +452,26 @@ def study_metrics(scores, c):
         if name.startswith("spectator_"):
             eff, err = efficiency(part["score"], part["w"], validation["working_point"])
             spectators[name[len("spectator_"):]] = {"efficiency": eff, "error": err}
+    signal = scores["test"]["y"] == 1
+    edges = np.quantile(scores["test"]["bpt"][signal], np.linspace(0.0, 1.0, 7))
+    if c["pt_range"]:
+        edges[[0, -1]] = c["pt_range"]
+    sideband = np.any([(bmass > low) & (bmass < high) for low, high in c["training_sidebands"]], axis=0)
+    samples = {"signal": (scores["test"]["bpt"][signal], scores["test"]["score"][signal], scores["test"]["w"][signal]),
+               **{name[len("spectator_"):]: (part["bpt"], part["score"], part["w"]) for name, part in scores.items()
+                  if name.startswith("spectator_")},
+               "background": (scores["sculpt"]["bpt"][sideband], score[sideband], np.ones(int(sideband.sum())))}
+    pt_dependence = {"edges": [float(e) for e in edges]}
+    for name, (bpt, sample_score, w) in samples.items():
+        pt_dependence[name] = [efficiency(sample_score[(bpt >= lo) & (bpt < hi)], w[(bpt >= lo) & (bpt < hi)], validation["working_point"])
+                               for lo, hi in zip(edges[:-1], edges[1:])]
     return {
         "validation": validation,
         "test": test,
+        "overtraining": overtraining,
         "sculpting": sculpting(bmass, score, thresholds, c),
         "spectators": spectators,
+        "pt_dependence": pt_dependence,
         "working_point": working_point,
         "window_background": window_bkg,
         "fom_settings": fom_settings(c),

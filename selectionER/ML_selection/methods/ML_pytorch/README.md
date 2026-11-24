@@ -8,9 +8,11 @@
 > (`../../scripts/feature_study.py`) drives the same scripts.
 
 A fully connected network that separates the signal MC of a case from its DATA mass sidebands, the NN
-counterpart of `ML_xgboost` and `ML_tmva` with the same samples, features, cuts and
-train/validation/test split. The output is a `Prediction` branch in [0, 1] added to every input of the
-case. Every script takes `--case <tree>/<year>` and `--fom`; only the scan runs on Condor.
+counterpart of `ML_xgboost` and `ML_tmva` with the same samples, features, cuts and folds
+(`settings.K_FOLDS`: a training is 5 fold models). Its loss carries a penalty on the mass dependence of the
+score, λ · dCor²(score, Bmass) on the DATA (DisCo, λ scanned; see `selectionER/README.md`). The output is a
+`Prediction` branch in [0, 1] added to every input of the case, each candidate scored by the fold model of
+its event. Every script takes `--case <tree>/<year>` and `--fom`; only the scan runs on Condor.
 
 ## Files
 
@@ -68,8 +70,9 @@ the training reproduces the chosen trial; without it the defaults `NN_PARAMS` ar
 overrides the inputs and `--output-dir` the output folder. Check that the validation FOM matches the best
 trial, that the test overtraining test passes (train and test efficiencies at the working point agree,
 pulls of order 1), and the PDFs (`score_distributions.pdf`, with the spectators of the case;
-`training_history.pdf`). Outputs: `nn_X3872_vs_sideband.pt` (weights, preprocessing, hyperparameters,
-features, best epoch), `training_report.root`, `scores.root` (the input of the feature-study metrics),
+`training_history.pdf`, every fold model with dCor² per epoch). Outputs: `nn_X3872_vs_sideband_fold<k>.pt`
+(weights, preprocessing, hyperparameters, features, best epoch, one per fold model), `training_report.root`,
+`scores.root` (the input of the feature-study metrics),
 `roc_curve.pdf`, `feature_importance.pdf` (validation AUC drop when one input is shuffled),
 `confusion_matrix.pdf`.
 
@@ -83,7 +86,8 @@ The scorer keeps all original branches, adds `Prediction`, and writes
 `selectionER/scored_samples/<tree>/<year>/flat_<tree>_<year>_nn_<fom>_scored_<KIND>.root`
 (`--scored-dir` overrides the folder), with the `metadata/` directory of all three methods. The NN score
 scale differs from the BDT score, so a BDT cut value does not carry over. Then, from `selectionER/`:
-`root -l -b -q 'optimalCUT_X_punzi.C("ntKp/PbPb23","nn","auc")'`.
+`root -l -b -q 'optimalCUT_X_punzi.C("ntKp/PbPb23", "<DATA>", "<MC>", "<pre-cut>", "nn_auc")'` (the command printed by
+`train_best_ML.sh`).
 
 ## Network
 
@@ -93,8 +97,7 @@ raw features -> log1p(settings.LOG_FEATURES) -> standardize
             -> Linear -> logit
 ```
 
-The log transform (by base name, `X` and `X_dc` alike) and the standardization are fitted on the
-training split and stored inside the model, so the saved model takes raw branch values; the score is
+The log transform and the standardization are fitted on the training folds and stored inside the model, so the saved model takes raw branch values; the score is
 `sigmoid(logit)`. Signal MC uses `pThatreweight`, DATA unit weights, both classes normalized to the same
 total weight; the weights enter the loss, and every AUC and KS value is weighted. Training uses AdamW,
 lowers the learning rate when the validation AUC plateaus, and stops early on the weighted validation

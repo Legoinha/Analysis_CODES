@@ -30,8 +30,9 @@ from ml_samples import settings
 # Cases, inputs, pre-cuts and training sidebands are in ML_selection/settings.py; training reads the
 # skims made by ML_selection/scripts/make_skims.py. Outputs in nn_outputs/<tree>/<year>_<fom>/.
 # Features passed through log1p before standardization (heavy-tailed inputs) are settings.LOG_FEATURES,
-# by flat-tree name: BmuLeadPt_dc is logged when BmuLeadPt is listed. The transform is stored inside the model.
-# Sample size: settings.MAX_SIGNAL and MAX_BACKGROUND. The train/validation/test split is set in ML_common/ml_fom.py.
+# by flat-tree name. The transform is stored inside the model.
+# Sample size: settings.MAX_SIGNAL and MAX_BACKGROUND. A training is settings.K_FOLDS models (ml_fom.fold_splits),
+# each with the mass penalty lambda x dCor^2(score, Bmass) on the DATA of its training folds (settings.DISCO_*).
 RANDOM_STATE = 42
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -52,9 +53,10 @@ NN_PARAMS = {
     "lr_factor": 0.5,
     "lr_patience": 4,
     "weight_decay": 3.638079234932926e-06,
+    "disco_lambda": 10.0,
 }
 # Output files.
-OUTPUT_MODEL = 'nn_X3872_vs_sideband.pt'
+OUTPUT_MODEL = 'nn_X3872_vs_sideband_fold{}.pt'   # one per fold model
 OUTPUT_REPORT = 'training_report.root'
 OUTPUT_SCORES = 'scores.root'
 
@@ -68,13 +70,7 @@ OUTPUT_DIR = None
 # Model Definition
 # =============================================================================
 
-ACTIVATIONS = {
-    "relu": nn.ReLU,
-    "silu": nn.SiLU,
-    "elu": nn.ELU,
-    "tanh": nn.Tanh,
-    "leaky_relu": nn.LeakyReLU,
-}
+ACTIVATIONS = {"relu": nn.ReLU, "silu": nn.SiLU, "elu": nn.ELU, "tanh": nn.Tanh, "leaky_relu": nn.LeakyReLU}
 
 
 class X3872Classifier(nn.Module):
@@ -131,7 +127,7 @@ def build_model(n_features, params):
 
 
 def fit_preprocessing(model, x_train, feature_names):
-    log_mask = np.array([name.removesuffix("_dc") in settings.LOG_FEATURES for name in feature_names], dtype=bool)
+    log_mask = np.array([name in settings.LOG_FEATURES for name in feature_names], dtype=bool)
     x = np.asarray(x_train, dtype=np.float64).copy()
     x[:, log_mask] = np.log1p(np.clip(x[:, log_mask], 0.0, None))
     mean = x.mean(axis=0)
@@ -190,13 +186,29 @@ def evaluate_loss(model, x_tensor, y_tensor, w_tensor, device, batch_size=65536)
     return loss_sum / weight_sum
 
 
+def distance_correlation(x, y, w):
+    """Weighted squared distance correlation of x and y (DisCo, arXiv:2001.05310): 0 when they are independent,
+    differentiable."""
+    w = w / w.mean()
+    centered = []
+    for v in (x, y):
+        d = torch.abs(v[:, None] - v[None, :])
+        row = (d * w).mean(dim=1)
+        centered.append(d - row[None, :] - row[:, None] + (row * w).mean())
+    a, b = centered
+    return ((a * b * w).mean(dim=1) * w).mean() / torch.sqrt(((a * a * w).mean(dim=1) * w).mean() * ((b * b * w).mean(dim=1) * w).mean())
+
+
 def train_network(
-    x_train, y_train, w_train, x_val, y_val, w_val,
+    x_train, y_train, w_train, x_val, y_val, w_val, penalty,
     params, max_epochs, early_stopping, feature_names,
     verbose_eval=0, seed=RANDOM_STATE, epoch_callback=None,
 ):
     """Train one network with early stopping on the weighted validation AUC.
 
+    penalty: (x, bmass, weight) of the DATA of the training folds in sculpting_range. Every step adds params["disco_lambda"] x
+    dCor^2(score, Bmass) of DISCO_BATCH of them, scored with the BatchNorm running statistics and without
+    dropout, as the model scores; history["disco"] is dCor^2 on a fixed 4 x DISCO_BATCH of them per epoch.
     Returns (model, history, best_epoch). The returned model carries the
     weights from the best epoch. epoch_callback(epoch, validation_scores) may
     raise to stop training (used for Optuna pruning).
@@ -227,8 +239,11 @@ def train_network(
     y_val_t = torch.as_tensor(np.asarray(y_val, dtype=np.float32))
     w_val_t = torch.as_tensor(np.asarray(w_val, dtype=np.float32))
 
+    penalty_x, penalty_mass, penalty_w = (torch.as_tensor(np.asarray(a, dtype=np.float32)) for a in penalty)
+    disco_lambda = float(params["disco_lambda"])
     batch_size = int(params["batch_size"])
     generator = torch.Generator().manual_seed(seed)
+    monitor = torch.randint(0, len(penalty_x), (4 * settings.DISCO_BATCH,), generator=generator)
     history = {
         "epoch": [],
         "train_loss": [],
@@ -236,6 +251,7 @@ def train_network(
         "train_auc": [],
         "validation_auc": [],
         "learning_rate": [],
+        "disco": [],
     }
     best_auc = -np.inf
     best_epoch = 0
@@ -255,6 +271,12 @@ def train_network(
             optimizer.zero_grad(set_to_none=True)
             loss = nn.functional.binary_cross_entropy_with_logits(model(xb), yb, reduction="none")
             loss = torch.sum(loss * wb) / torch.sum(wb)
+            if disco_lambda > 0.0:
+                pick = torch.randint(0, len(penalty_x), (settings.DISCO_BATCH,), generator=generator)
+                model.eval()
+                penalty_score = model.predict_proba(penalty_x[pick].to(device))
+                model.train()
+                loss = loss + disco_lambda * distance_correlation(penalty_score, penalty_mass[pick].to(device), penalty_w[pick].to(device))
             loss.backward()
             optimizer.step()
 
@@ -268,6 +290,9 @@ def train_network(
         history["train_auc"].append(float(train_auc))
         history["validation_auc"].append(float(val_auc))
         history["learning_rate"].append(float(optimizer.param_groups[0]["lr"]))
+        with torch.no_grad():
+            history["disco"].append(float(distance_correlation(model.predict_proba(penalty_x[monitor].to(device)),
+                                                               penalty_mass[monitor].to(device), penalty_w[monitor].to(device))))
         scheduler.step(val_auc)
 
         if val_auc > best_auc:
@@ -283,7 +308,7 @@ def train_network(
                 f"[{epoch}]\ttrain-loss:{history['train_loss'][-1]:.5f}"
                 f"\tvalidation-loss:{history['validation_loss'][-1]:.5f}"
                 f"\ttrain-auc:{train_auc:.5f}\tvalidation-auc:{val_auc:.5f}"
-                f"\tlr:{history['learning_rate'][-1]:.2e}"
+                f"\tlr:{history['learning_rate'][-1]:.2e}\tdCor2(score, Bmass):{history['disco'][-1]:.5f}"
             )
         if epoch_callback is not None:
             epoch_callback(epoch, score_val)
@@ -301,11 +326,11 @@ def train_network(
 # Training Workflow
 # =============================================================================
 
-def configure_case(case_name, fom, features=None, output_dir=None):
+def configure_case(case_name, fom, features=None, output_dir=None, pt_range=None):
     """The case, FOM, inputs (default: its production features) and output folder of this run (default:
     nn_outputs/<tree>/<year>_<fom>)."""
     global CURRENT_CASE, CURRENT_FOM, CURRENT_FEATURES, OUTPUT_DIR
-    CURRENT_CASE = ml_samples.case(case_name)
+    CURRENT_CASE = ml_samples.case(case_name, pt_range=pt_range)
     CURRENT_FOM = fom
     CURRENT_FEATURES = list(features or CURRENT_CASE["features"])
     OUTPUT_DIR = Path(output_dir or f"nn_outputs/{CURRENT_CASE['tree']}/{CURRENT_CASE['year']}_{fom}")
@@ -330,12 +355,14 @@ def parse_args():
     parser.add_argument("--output-dir", help="Output folder (default: nn_outputs/<tree>/<year>_<fom>).")
     parser.add_argument("--max-signal", type=int, default=settings.MAX_SIGNAL)
     parser.add_argument("--max-background", type=int, default=settings.MAX_BACKGROUND)
+    parser.add_argument("--pt-range", nargs=2, type=float, metavar=("LOW", "HIGH"),
+                        help="The model of one pT bin: only the candidates with LOW <= Bpt < HIGH.")
     return parser.parse_args()
 
 
 def main(case_name, fom, features=None, params_json=None, output_dir=None,
-         max_signal=settings.MAX_SIGNAL, max_background=settings.MAX_BACKGROUND):
-    configure_case(case_name, fom, features, output_dir)
+         max_signal=settings.MAX_SIGNAL, max_background=settings.MAX_BACKGROUND, pt_range=None):
+    configure_case(case_name, fom, features, output_dir, pt_range)
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     torch.set_num_threads(NTHREAD)
     params, max_epochs, early_stopping, training_seed = (load_params(params_json) if params_json
@@ -352,51 +379,73 @@ def main(case_name, fom, features=None, params_json=None, output_dir=None,
     print("Pre-cut of the skims:", data["pre_cut"])
     print("Signal / background candidates used:", data["stats"]["signal_used"]["entries"], "/", data["stats"]["background_used"])
     print("Background in the Punzi signal window before the classifier cut:", window_bkg)
-    splits = {name: data[name] for name in ("train", "validation", "test")}
-    tr, va, te = splits["train"], splits["validation"], splits["test"]
+    candidates, dat = data["candidates"], data["data"]
+    k_folds = settings.K_FOLDS
 
-    # Early stopping on the validation split; the test split is only used below.
-    model, history, best_epoch = train_network(
-        tr["x"], tr["y"], tr["w"], va["x"], va["y"], va["w"],
-        params=params,
-        max_epochs=max_epochs,
-        early_stopping=early_stopping,
-        feature_names=CURRENT_FEATURES,
-        verbose_eval=VERBOSE_EVAL,
-        seed=training_seed,
-    )
-    print_train_validation_metric_diff(history, best_epoch)
+    # Model k: test fold k, early stopping on fold k + 1, trained on the others with the mass penalty on their DATA.
+    # It scores, for the scores file, fold k (test), fold k + 1 (validation), fold k + 2 (train, one of its training
+    # folds), and the DATA and spectators of fold k: every candidate once per role.
+    roles = {"train": [], "validation": [], "test": []}
+    sculpt, spectators = [], {key: [] for key in data["spectators"]}
+    histories, best_epochs, importances = [], [], []
+    for k in range(k_folds):
+        print(f"=== model {k} of {k_folds}: test fold {k}, validation fold {(k + 1) % k_folds}")
+        tr, va, _ = ml_fom.fold_splits(candidates, k)
+        low, high = CURRENT_CASE["sculpting_range"]
+        training_folds = (dat["fold"] != k) & (dat["fold"] != (k + 1) % k_folds) & (dat["bmass"] > low) & (dat["bmass"] < high)
+        model, history, best_epoch = train_network(
+            tr["x"], tr["y"], tr["w"], va["x"], va["y"], va["w"],
+            (dat["x"][training_folds], dat["bmass"][training_folds], dat["weight"][training_folds]),
+            params=params,
+            max_epochs=max_epochs,
+            early_stopping=early_stopping,
+            feature_names=CURRENT_FEATURES,
+            verbose_eval=VERBOSE_EVAL,
+            seed=training_seed + k,
+        )
+        print_train_validation_metric_diff(history, best_epoch)
+        for role, fold in (("test", k), ("validation", (k + 1) % k_folds), ("train", (k + 2) % k_folds)):
+            part = {name: values[candidates["fold"] == fold] for name, values in candidates.items()}
+            roles[role].append({**part, "score": predict_scores(model, part["x"]), "model": np.full(len(part["y"]), k)})
+        mine = dat["fold"] == k
+        sculpt.append({"bmass": dat["bmass"][mine], "bpt": dat["bpt"][mine], "score": predict_scores(model, dat["x"][mine])})
+        for key, part in data["spectators"].items():
+            mine = part["fold"] == k
+            spectators[key].append({"w": part["w"][mine], "bpt": part["bpt"][mine], "score": predict_scores(model, part["x"][mine])})
+        save_model(model, OUTPUT_DIR / OUTPUT_MODEL.format(k), params, CURRENT_FEATURES, best_epoch)
+        importances.append(permutation_importance(model, va["x"], va["y"], va["w"]))
+        histories.append(history)
+        best_epochs.append(best_epoch)
+    print("Saved models to", OUTPUT_DIR / OUTPUT_MODEL.format("<k>"))
+    splits = {role: {name: np.concatenate([part[name] for part in parts]) for name in parts[0] if name != "x"}
+              for role, parts in roles.items()}
+    sculpt = {name: np.concatenate([part[name] for part in sculpt]) for name in sculpt[0]}
+    spectators = {key: {name: np.concatenate([part[name] for part in parts]) for name in parts[0]} for key, parts in spectators.items()}
+    importance = np.mean(importances, axis=0)
 
-    scores = {name: predict_scores(model, part["x"]) for name, part in splits.items()}
-    parts = {name: (part["y"], scores[name], part["w"], part["bmass"]) for name, part in splits.items()}
-    validation = ml_fom.evaluate(parts["train"], parts["validation"], window_bkg, CURRENT_CASE)
-    test = ml_fom.evaluate(parts["train"], parts["test"], window_bkg, CURRENT_CASE, threshold=validation["punzi_threshold"])
+    validation = ml_fom.evaluate(splits["train"], splits["validation"], window_bkg, CURRENT_CASE)
+    test = ml_fom.evaluate(splits["train"], splits["test"], window_bkg, CURRENT_CASE, threshold=validation["punzi_threshold"])
     ml_fom.print_evaluation("Validation", validation)
     ml_fom.print_evaluation("Test", test)
+    # The verdict of the refit: every model against its validation and test folds together.
+    ml_fom.print_evaluation("Validation + test", ml_fom.refit_overtraining(splits, window_bkg, CURRENT_CASE, validation["punzi_threshold"]))
     print(f"Selected FOM {CURRENT_FOM} on validation: {validation[CURRENT_FOM]:.6f}")
 
-    spectators = {key: {"w": part["w"], "score": predict_scores(model, part["x"])} for key, part in data["spectators"].items()}
-    sculpt = {"bmass": data["sculpt"]["bmass"], "score": predict_scores(model, data["sculpt"]["x"])}
-
-    model_path = OUTPUT_DIR / OUTPUT_MODEL
-    save_model(model, model_path, params, CURRENT_FEATURES, best_epoch)
-    print("Saved model to", model_path)
-
-    importance = permutation_importance(model, va["x"], va["y"], va["w"])
-    save_training_history(history, best_epoch)
-    save_roc_plot(te["y"], scores["test"], te["w"])
+    tr, te = splits["train"], splits["test"]
+    save_training_history(histories, best_epochs)
+    save_roc_plot(te["y"], te["score"], te["w"])
     save_feature_importance(importance, CURRENT_FEATURES)
-    save_score_distributions(scores["train"], tr["y"], tr["w"], scores["test"], te["y"], te["w"], spectators)
-    save_confusion_matrix_plot(te["y"], scores["test"], validation["punzi_threshold"], te["w"])
+    save_score_distributions(tr["score"], tr["y"], tr["w"], te["score"], te["y"], te["w"], spectators)
+    save_confusion_matrix_plot(te["y"], te["score"], validation["punzi_threshold"], te["w"])
     save_training_report(
         model=model,
-        history=history,
-        best_epoch=best_epoch,
+        histories=histories,
+        best_epochs=best_epochs,
         importance=importance,
-        score_train=scores["train"],
+        score_train=tr["score"],
         y_train=tr["y"],
         w_train=tr["w"],
-        score_test=scores["test"],
+        score_test=te["score"],
         y_test=te["y"],
         w_test=te["w"],
         spectators=spectators,
@@ -411,15 +460,14 @@ def main(case_name, fom, features=None, params_json=None, output_dir=None,
         early_stopping=early_stopping,
         sample_stats=data["stats"],
     )
-    ml_fom.write_scores(OUTPUT_DIR / OUTPUT_SCORES,
-                        {name: {**part, "score": scores[name]} for name, part in splits.items()},
-                        sculpt, spectators, {
-                            "method": "nn", "sample": CURRENT_CASE["name"], "fom": CURRENT_FOM,
+    ml_fom.write_scores(OUTPUT_DIR / OUTPUT_SCORES, splits, sculpt, spectators, {
+                            "method": "nn", "sample": CURRENT_CASE["name"], "pt_range": CURRENT_CASE["pt_range"], "fom": CURRENT_FOM,
                             "features": CURRENT_FEATURES, "window_background": window_bkg,
                             "pre_cut": data["pre_cut"], "params": params, "random_state": RANDOM_STATE,
-                            "training_seed": training_seed, "best_epoch": int(best_epoch),
+                            "training_seed": training_seed, "best_epochs": [int(e) for e in best_epochs],
+                            "k_folds": k_folds,
                             "importance": dict(zip(CURRENT_FEATURES, (importance / importance.sum()).tolist())),
-                            "importance_method": "permutation (validation AUC drop)",
+                            "importance_method": "permutation (validation AUC drop), mean of the fold models",
                         })
     print("Saved scores to", OUTPUT_DIR / OUTPUT_SCORES)
 
@@ -454,28 +502,30 @@ def permutation_importance(model, x_test, y_test, w_test, n_repeats=3):
 # Plot Helpers
 # =============================================================================
 
-def save_training_history(history, best_epoch):
-    epochs = np.asarray(history["epoch"])
-    best_index = best_epoch - 1
-    best_gap = history["train_auc"][best_index] - history["validation_auc"][best_index]
-
-    fig, (ax, ax_loss) = plt.subplots(2, 1, figsize=(7, 7), sharex=True)
-    ax.plot(epochs, history["train_auc"], label="Train AUC", lw=2)
-    ax.plot(epochs, history["validation_auc"], label="Validation AUC", lw=2)
-    ax.axvline(best_epoch, color="gray", ls="--", lw=1)
-    ax.set_ylabel("AUC")
-    ax.set_ylim(0.75, 1.0)
+def save_training_history(histories, best_epochs):
+    """AUC, BCE and dCor^2(score, Bmass) of the DATA per epoch of every fold model: training solid, validation
+    dashed, best epoch dotted."""
+    fig, (ax, ax_loss, ax_disco) = plt.subplots(3, 1, figsize=(7, 10), sharex=True)
+    for k, (history, best_epoch) in enumerate(zip(histories, best_epochs)):
+        epochs, color = np.asarray(history["epoch"]), f"C{k}"
+        gap = history["train_auc"][best_epoch - 1] - history["validation_auc"][best_epoch - 1]
+        ax.plot(epochs, history["train_auc"], lw=1.5, color=color, label=f"model {k}: best epoch {best_epoch}, AUC gap {gap:.4f}")
+        ax.plot(epochs, history["validation_auc"], lw=1.5, ls="--", color=color)
+        ax_loss.plot(epochs, history["train_loss"], lw=1.5, color=color)
+        ax_loss.plot(epochs, history["validation_loss"], lw=1.5, ls="--", color=color)
+        ax_disco.plot(epochs, history["disco"], lw=1.5, color=color)
+        for a in (ax, ax_loss, ax_disco):
+            a.axvline(best_epoch, color=color, ls=":", lw=1)
+    ax.set_ylabel("AUC (training solid, validation dashed)")
     ax.set_title("Training History")
     ax.grid(alpha=0.3)
-    ax.legend(title=f"AUC gap at best epoch {best_epoch}: {best_gap:.4f}")
-
-    ax_loss.plot(epochs, history["train_loss"], label="Train loss", lw=2)
-    ax_loss.plot(epochs, history["validation_loss"], label="Validation loss", lw=2)
-    ax_loss.axvline(best_epoch, color="gray", ls="--", lw=1)
-    ax_loss.set_xlabel("Epoch")
+    ax.legend(fontsize=8)
     ax_loss.set_ylabel("Weighted BCE")
     ax_loss.grid(alpha=0.3)
-    ax_loss.legend()
+    ax_disco.set_yscale("log")
+    ax_disco.set_ylabel("dCor$^2$(score, Bmass), DATA")
+    ax_disco.set_xlabel("Epoch")
+    ax_disco.grid(alpha=0.3)
     fig.tight_layout()
     ml_plots.label_sample(fig, CURRENT_CASE["label"])
     fig.savefig(OUTPUT_DIR / "training_history.pdf")
@@ -530,8 +580,8 @@ SPECTATOR_STYLES = (("gold", "--"), ("tab:purple", ":"), ("tab:green", "-."))
 
 
 def save_score_distributions(score_train, y_train, w_train, score_test, y_test, w_test, spectators):
-    """Normalized signal and background scores, train and test, with the spectator MC samples of the case,
-    and the test-train difference."""
+    """Normalized signal and background scores, train and test, with the prompt spectator MC samples of the
+    case (not the nonprompt ones), and the test-train difference."""
     bins = np.linspace(0.0, 1.0, 21)
     bin_centers = 0.5 * (bins[1:] + bins[:-1])
     fig, (ax, ax_diff) = plt.subplots(
@@ -555,7 +605,8 @@ def save_score_distributions(score_train, y_train, w_train, score_test, y_test, 
         train = hists[name, "train"]
         difference = np.where(train > 0, 100.0 * (hists[name, "test"] - train) / np.where(train > 0, train, 1.0), np.nan)
         ax_diff.plot(bin_centers, difference, marker="o", ms=3, lw=1.5, color=color, label=name.capitalize())
-    for (key, part), (color, style) in zip(spectators.items(), SPECTATOR_STYLES):
+    prompt = {key: part for key, part in spectators.items() if not key.endswith("_nonprompt")}
+    for (key, part), (color, style) in zip(prompt.items(), SPECTATOR_STYLES):
         ax.hist(part["score"], bins=bins, weights=part["w"] / np.sum(part["w"]), histtype="step", lw=2, linestyle=style,
                 color=color, label=CURRENT_CASE["inputs"][key]["label"])
     ax_diff.axhline(0.0, color="gray", lw=1)
@@ -615,8 +666,8 @@ def save_confusion_matrix_plot(y_test, score_test, threshold, w_test):
 
 def save_training_report(
     model,
-    history,
-    best_epoch,
+    histories,
+    best_epochs,
     importance,
     score_train,
     y_train,
@@ -642,12 +693,7 @@ def save_training_report(
     background_train = y_train == 0
     background_test = y_test == 0
     fpr, tpr, roc_thresholds = roc_curve(y_test, score_test, sample_weight=w_test)
-    cm = confusion_matrix(
-        y_test,
-        (score_test >= threshold).astype(np.int8),
-        sample_weight=w_test,
-        labels=[0, 1],
-    )
+    cm = confusion_matrix(y_test, (score_test >= threshold).astype(np.int8), sample_weight=w_test, labels=[0, 1])
 
     importance_sum = np.sum(importance)
     importance_fraction = importance / importance_sum if importance_sum > 0.0 else np.zeros_like(importance)
@@ -677,6 +723,7 @@ def save_training_report(
         },
         "device": str(DEVICE),
         "sample": CURRENT_CASE["name"],
+        "pt_range": CURRENT_CASE["pt_range"],
         "fom": CURRENT_FOM,
         "fom_settings": ml_fom.fom_settings(CURRENT_CASE),
         "window_background": window_bkg,
@@ -697,15 +744,16 @@ def save_training_report(
         "n_parameters": n_parameters,
         "architecture": str(model),
         "model_file": OUTPUT_MODEL,
+        "k_folds": settings.K_FOLDS,
+        "best_epochs": [int(e) for e in best_epochs],
         "report_file": OUTPUT_REPORT,
         "sample_statistics": sample_stats,
     }
     # validation_*: model selection (train vs validation); test_*: final check (train vs test)
     # at the validation working point.
-    metrics = {f"validation_{name}": float(value) for name, value in validation.items()}
-    metrics.update({f"test_{name}": float(value) for name, value in test.items()})
+    metrics = {f"validation_{name}": float(value) for name, value in validation.items() if name != "per_model"}
+    metrics.update({f"test_{name}": float(value) for name, value in test.items() if name != "per_model"})
     metrics.update({
-        "best_epoch": float(best_epoch),
         "train_entries": float(len(y_train)),
         "test_entries": float(len(y_test)),
         "train_weight_sum": float(np.sum(w_train)),
@@ -716,17 +764,11 @@ def save_training_report(
     report_path = OUTPUT_DIR / OUTPUT_REPORT
     with uproot.recreate(report_path) as report:
         report["metadata_json"] = json.dumps(metadata, indent=2, sort_keys=True)
-        report["metrics"] = {
-            name: np.asarray([value], dtype=np.float64)
-            for name, value in metrics.items()
-        }
+        report["metrics"] = {name: np.asarray([value], dtype=np.float64) for name, value in metrics.items()}
         report["training_history"] = {
-            "epoch": np.asarray(history["epoch"], dtype=np.int32),
-            "train_auc": np.asarray(history["train_auc"], dtype=np.float64),
-            "validation_auc": np.asarray(history["validation_auc"], dtype=np.float64),
-            "train_loss": np.asarray(history["train_loss"], dtype=np.float64),
-            "validation_loss": np.asarray(history["validation_loss"], dtype=np.float64),
-            "learning_rate": np.asarray(history["learning_rate"], dtype=np.float64),
+            "model": np.concatenate([np.full(len(h["epoch"]), k, dtype=np.int32) for k, h in enumerate(histories)]),
+            **{name: np.concatenate([np.asarray(h[name], dtype=np.int32 if name == "epoch" else np.float64) for h in histories])
+               for name in ("epoch", "train_auc", "validation_auc", "train_loss", "validation_loss", "learning_rate", "disco")},
         }
         report["roc_curve"] = {
             "false_positive_rate": np.asarray(fpr, dtype=np.float64),
@@ -758,4 +800,4 @@ def save_training_report(
 if __name__ == "__main__":
     args = parse_args()
     main(args.case, args.fom, args.features.split(",") if args.features else None, args.params_json,
-         args.output_dir, args.max_signal, args.max_background)
+         args.output_dir, args.max_signal, args.max_background, args.pt_range)

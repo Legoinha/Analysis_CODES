@@ -30,6 +30,7 @@ selectionER/ML_selection/methods/ML_tmva/dataset/
 !selectionER/ML_selection/methods/ML_*/submit_*.sub
 selectionER/ML_selection/skims/
 selectionER/ML_selection/feature_study/
+selectionER/ML_selection/cwola/
 selectionER/scored_samples/
 selectionER/optimalCUT/
 selectionER/.ML_sync_backups/
@@ -43,3 +44,4 @@ __pycache__/
 *_C_ACLiC_dict_rdict.pcm
 .envs/
 selectionER/ML_selection/methods/ML_tmva/ml_settings.h
+flatER/glauber/external/

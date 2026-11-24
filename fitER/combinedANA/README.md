@@ -7,71 +7,118 @@ the model of `../roofitB.h` in every year:
 | tree | signal | background |
 |---|---|---|
 | `ntmix_X3872`, `ntmix_PSI2S` | double Gaussian | 2nd-order Chebychev |
-| `ntphi`, `ntKstar` | double Gaussian | 3rd-order Chebychev |
+| `ntphi` | double Gaussian | exponential |
+| `ntKstar` | double Gaussian + wrong tag (double Gaussian, fraction fixed from MC) | exponential |
 | `ntKp` | double Gaussian | exponential + erfc (partially reconstructed B) |
 
-Only the yields belong to each year: signal, combinatorial background, partially reconstructed B (ntKp) and the
-MC normalization. Every other parameter is one object for all years:
+Common to all years (one object for all of them) are:
 
-- the signal shape (sigmas and fractions), fitted once on the MC of all years and then locked;
-- the peak position `mean` and the data/MC resolution scale factor `scale`, floating in the data fit;
-- the combinatorial background shape (Chebychev coefficients or exponential slope);
-- the shape of the partially reconstructed B of `ntKp` (`m_nonprompt_scale`, `m_nonprompt_shift`).
+- the peak position `mean`: fixed to its (common) MC value in the nominal fit of every tree; letting it float in
+  the data is the signal variation `floating`;
+- for `ntKp`, the shape of the partially reconstructed B (`m_nonprompt_scale`, at least 15 MeV for a smooth edge,
+  `m_nonprompt_shift`; its yield at least 25 events per year and bin): the same decays in every year, one erfc pdf for all years (its numerical normalization is
+  computed once per likelihood evaluation); its yield stays per year.
+
+Every other parameter belongs to its year:
+
+- the yields: signal, combinatorial background, partially reconstructed B (ntKp) and the MC normalization;
+- the signal shape (sigmas and fractions), fitted on the MC of the year and then locked;
+- the data/MC resolution scale factor `scale`, floating;
+- the combinatorial background shape (Chebychev coefficients or exponential slope).
 
 The single-year fit, `../roofitB.C`, stays the fit of ppRef (one year per tree) and the check of each PbPb year on
 its own. Both write the same files in the same place (Products).
 
 ## Inputs and selection
 
-`doCombinedRoofit.sh <TREE>` takes, for every year, the scored samples of selectionER:
+Every fit, combined or single-year (`../doRoofit.sh`), takes its inputs the same way, from `../fit_inputs.sh`
+(`read_record TREE SYSTEM`): the Punzi record of the tree in the system (`optimalCUT_X_punzi.C`, run first on the files
+by path), `selectionER/optimalCUT/<record tree>/<case>/<tag>/punzi_summary.root`. From it: its `data_file`, `mc_file`,
+its selection, for the inclusive, pT and centrality fits alike, the pre-cut and the pT range of the inclusive bin
+(`preCut`) with the working point of each pT bin of the scan in that bin,
+`preCut && ((pT bin 1 && Prediction > WP1) || (pT bin 2 && Prediction > WP2) || ...)` (2026-11-22: against the
+inclusive working point in every bin, it gains in the lowest pT bin and is neutral above). The pT bins of the scan only
+set where the working point changes; the bins of the fits are defined in `../fit_inputs.sh` alone (`fit_bins`), and from
+the fit on they are metadata (`analysisVarBins`). The records of each tree:
 
-```text
-selectionER/scored_samples/<case>/<year>/flat_<case>_<year>_<METHOD>_<FOM>_scored_DATA.root
-selectionER/scored_samples/<case>/<year>/flat_<case>_<year>_<METHOD>_<FOM>_scored_<MC kind>.root
-```
+- B mesons (PbPb23-26, samples of an external XGBoost: pre-cut 5 < m < 6 GeV, pT > 7.5 GeV, |y| < 2.4; one PbPb23
+  MC, scored by the model of each year): `optimalCUT/<tree>/<year>/xgb_external/`.
+- ntmix (PbPb23-25, the NN production samples `selectionER/scored_samples/ntmix/<YEAR>_pt10y24_q20/`, pre-cut
+  10 < pT < 50 GeV, |y| < 2.4, Q < 0.20, scan bins 10-15-25-50): `optimalCUT/ntmix/<YEAR>_pt10y24_q20/nn_auc/`, the
+  X(3872) case; ppRef `optimalCUT/ntmix/ppRef_pt7p5y24/nn_auc/`. psi(2S) takes the same DATA and selection, with its
+  own MC (the X(3872) MC file name with `_PSI2S` for `_X3872`). The PbPb records are not produced yet: until they are,
+  the ntmix combined fits stop at reading them.
+- `<system>_nonPrompt` (single-year fits): the record of the system, the non-prompt MC next to the prompt one
+  (`_NONPROMPT`) and `BLxy*(Bmass/Bpt) > 0.015` added to the selection.
 
-(`<case>` is `ntmix` for both X(3872) and psi(2S), whose MC kinds are `MC_X3872` and `MC_PSI2S`; the B mesons
-use their tree and `MC`.) The selection of a year is the `pre_cut` of its scored DATA metadata and
-`<score_branch> > threshold`. The threshold is the Punzi optimum of the inclusive bin,
-`selectionER/optimalCUT/<case>/<year>/<METHOD>_<FOM>/punzi_summary.root`, so `optimalCUT_X_punzi.C` must have
-run for every year first. X(3872) and psi(2S) take the threshold of the ntmix case: the same cut.
+The fits use the vectorized RooFit evaluation (`EvalBackend("cpu")`) and the asymptotic errors for the weighted MC.
 
-The driver settings (top of `doCombinedRoofit.sh`): `YEARS` per tree (PbPb23 and PbPb24; PbPb18 can be added to
-ntmix), `METHOD` and `FOM` of the scored samples, the inclusive and pT bins, and `SYST`.
+The driver settings: `YEARS` per tree and `SYST` (top of `doCombinedRoofit.sh`); the bins of every fit (`fit_bins`: B
+mesons 7.5-50 GeV, pT bins 7.5-12.5-17.5-22.5-50; ntmix PbPb 15-50 GeV, 15-25-50; ntmix ppRef 7.5-50 GeV, 7.5-10-15-25-50;
+centrality 0-10-20-30-40-50 %, multiplicity) and the MC weight (`mc_weight`: PbPb `pThatXncoll`) in `../fit_inputs.sh`.
+
+`FIT` is one fit: `inclusive` (for validation), `Bpt` or `CentBin` (binned, with `SYST`). They write
+different files, so the fits of every tree run in parallel, one tmux window each:
 
 ```bash
 cd fitER/combinedANA
-bash doCombinedRoofit.sh ntKp
-bash doCombinedRoofit.sh ntmix_X3872
-bash doCombinedRoofit.sh ntmix_PSI2S
+tmux new-session -d -s fit_Bmesons -n ntKp_inclusive "bash doCombinedRoofit.sh ntKp inclusive > ../logs/combined_PbPb23242526_ntKp_inclusive.log 2>&1"
+tmux new-window -t fit_Bmesons -n ntKp_Bpt "bash doCombinedRoofit.sh ntKp Bpt > ../logs/combined_PbPb23242526_ntKp_Bpt.log 2>&1"
+tmux new-window -t fit_Bmesons -n ntKp_CentBin "bash doCombinedRoofit.sh ntKp CentBin > ../logs/combined_PbPb23242526_ntKp_CentBin.log 2>&1"
+bash doCombinedRoofit.sh ntmix_X3872 inclusive
+bash doCombinedRoofit.sh ntmix_X3872 Bpt
+```
+
+The single-year fit (`../roofitB.C`: ppRef, ppRef_nonPrompt, or one PbPb year on its own) has the same driver
+structure, `../doRoofit.sh <TREE> <SYSTEM> <FIT>` (FIT: inclusive, Bpt, nChargedTracks, CentBin), with the same
+inputs (`../fit_inputs.sh`):
+
+```bash
+cd fitER
+for f in inclusive Bpt nChargedTracks; do bash doRoofit.sh ntmix_X3872 ppRef $f > logs/ppRef_ntmix_X3872_$f.log 2>&1; done
+bash doRoofit.sh ntmix_PSI2S ppRef_nonPrompt Bpt
 ```
 
 The macro itself:
 
 ```cpp
-roofitCombined(TREE, FULL, YEARS, INPUTDATA, INPUTMC, THRESHOLDS, VAR, VAR_BINS, SYST)
+roofitCombined(TREE, FULL, YEARS, INPUTDATA, INPUTMC, SELECTIONS, VAR, VAR_BINS, SYST, MCWEIGHT)
 ```
 
 `FULL=1` is the inclusive fit (validation), `FULL=0` the binned fit (Acc x Eff); `SYST=1` adds the fit-model
-variations (Systematics) to the binned fit. With a single year in `YEARS` the combined fit is a single-year fit
+variations (Systematics) to the binned fit. `MCWEIGHT` is the MC weight, `pThatreweight` or `pThatreweight` times an event
+weight (`pThatXncoll`, `pThatXmult`) read from the weights file of the tree and year,
+`flatER/weights/<TREE>_<YEAR>_eventWeights.root` (`flatER/EventWeights.C`, `flatER/EventWeight.h`); it is recorded
+(`mcWeight`) and read from there by validation and Acc x Eff. `doCombinedRoofit.sh` uses `pThatXncoll` in every PbPb fit
+(inclusive, pT, centrality).
+With a single year in `YEARS` the combined fit is a single-year fit
 with the products below, which tests the chain before the other years exist.
+
+`VAR` is any branch of the fit datasets: `Bpt` (pT-binned, `FIT=Bpt`) or `CentBin` (centrality-binned, B mesons,
+`FIT=CentBin`: bins `CENT_BINS` in %, in the pT range of the inclusive fit, part of the selection). The products carry the variable in their names
+(`fitResults_<TREE>_CentBin_<YEAR>.root`, plots in `results/<YEAR>/<TREE>/CentBin/`), next to the pT ones.
 
 ## The fit of one bin
 
-1. The MC of all years, fitted simultaneously in the signal window (pThat-weighted, `scale` fixed to 1, one shape
-   and a normalization per year), sets the signal shape.
-2. With the shape locked, the data of all years are fitted simultaneously over the mass range of `roofitB.C`:
-   per-year yields, and one `mean`, one `scale` and one set of background shapes for all years.
+1. The MC of all years, fitted simultaneously in the signal window (pThat-weighted, `scale` fixed to 1, a shape
+   and a normalization per year, one `mean`), sets the signal shape of every year. It is the right-tag MC
+   (`Bgen != 41000`, the whole MC but for B0). B0: then the wrong-tag candidates (K and pi masses swapped,
+   `Bgen == 41000`) of each year on their own, a double Gaussian at `mean` plus an offset, its widths times `scale`;
+   the B0 signal is right tag + wrong tag, the wrong-tag fraction the share of the year's MC. One yield `nsig` is the
+   whole B0 signal, so the sPlot (validation, Acc x Eff) takes both.
+2. With the shapes locked, the data of all years are fitted simultaneously over the mass range of `roofitB.C`:
+   one `mean` (and, for ntKp, one partially reconstructed B shape) for all years, per-year yields, `scale` and
+   combinatorial background shapes.
 
 ## Systematics (`SYST=1`, binned fit)
 
 Every variation of `GetBackgroundSystematicModels` and `GetSignalSystematicModels` (`../aux/uti.h`) is a whole
-combined fit again, with the variation in every year at once and, again, everything but the yields common:
+combined fit again, with the variation in every year at once and, again, the same parameters common:
 
-- background variations (2nd, 3rd, 4th-order Chebychev) replace the nominal background of every year; the MC fit
+- background variations (B mesons: 2nd-order Chebychev; ntmix: 3rd-order) replace the nominal background of every year; the MC fit
   is unchanged;
 - signal variations (1gauss, 3gauss, gauss_cb) refit the MC of every year with the varied shape, then the data;
-  `fixed` keeps the (shared) mean at its MC value.
+  `floating` lets the (shared) mean float in the data, for every tree.
 
 For every year and bin, the deviation of the year's signal yield from the nominal one, |Y_var - Y_nom| / Y_nom, is
 recorded; the background and signal systematics are the largest deviation of each family, the total their sum
@@ -125,7 +172,8 @@ The per-year files have the keys and object names of `roofitB.C`: the year's dat
 `scale`, the snapshots `nominalPars_bin<N>` (the floating parameters of the combined fit, shared ones included)
 and `mcFitPars_bin<N>`, `hPt`, `hPtMC`, and the metadata keys `inputData`, `inputMC`, `selectionCut`,
 `variableName`, `analysisVarBins`, `massMin`, `massMax`, `nMassBins`. They add `fitStrategy` (`combined`),
-`combinedYears`, `sharedParameters` (`all but the yields`), `combinedFile` and `scoreThreshold`. So the validation and the Acc x Eff
+`combinedYears`, `sharedParameters` (`the signal mean`, plus the partially reconstructed B shape for ntKp),
+`combinedFile`. So the validation and the Acc x Eff
 correction run on each year independently, exactly as on a single-year fit.
 
 The combined file holds `ws_combined` (the `RooSimultaneous` of every bin, the combined data with its `year`

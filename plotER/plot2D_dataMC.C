@@ -17,12 +17,6 @@ bool hasVariableForDraw(TTree *tree, TString var)
     return false;
 }
 
-TString mcSelection(TTree *tree, const TString &selection)
-{
-    if (!tree->GetBranch("pThatreweight")) return selection;
-    return Form("(%s) * pThatreweight", selection.Data());
-}
-
 TString safePlotTag(TString var)
 {
     var.ReplaceAll("abs(", "abs_");
@@ -36,7 +30,9 @@ TString safePlotTag(TString var)
     return var;
 }
 
-void plot2D_dataMC(TString TREE = "ntmix_PSI2S", TString systemNAME = "ppRef", TString cut = "1")
+// root -l -b -q 'plot2D_dataMC.C("ntmix_X3872","ppRef","1","pThatXmult")'   // MC weight: pThatreweight (default), pThatXcent, pThatXmult
+// Maps go to ./2Dplots/<tree>/<system>/; a map is drawn for each sample (DATA, MC) that has both variables.
+void plot2D_dataMC(TString TREE = "ntmix_PSI2S", TString systemNAME = "ppRef", TString cut = "1", TString MCWEIGHT = "pThatreweight")
 {
     TString dataPath;
     TString mcPath;
@@ -51,15 +47,17 @@ void plot2D_dataMC(TString TREE = "ntmix_PSI2S", TString systemNAME = "ppRef", T
     if (isNtmixSignal) {
         TString sampleDir;
         TString sampleTag;
+        TString mcSampleTag;
         if (systemNAME == "ppRef" || systemNAME == "ppRef24") {
             sampleDir = "ppRef24";
             sampleTag = "ppRef";
-        } else if (systemNAME == "PbPb23" || systemNAME == "PbPb24") {
+            mcSampleTag = "_private";
+        } else if (systemNAME == "PbPb23" || systemNAME == "PbPb24" || systemNAME == "PbPb25") {
             sampleDir = systemNAME;
             sampleTag = systemNAME;
+            mcSampleTag = systemNAME == "PbPb23" ? "_official" : "_private";
         } else {
-            std::cerr << "[plot2D_dataMC] Unsupported X(3872)/Psi(2S) system: "
-                      << systemNAME << std::endl;
+            std::cerr << "[plot2D_dataMC] Unsupported X(3872)/Psi(2S) system: " << systemNAME << std::endl;
             return;
         }
 
@@ -69,8 +67,8 @@ void plot2D_dataMC(TString TREE = "ntmix_PSI2S", TString systemNAME = "ppRef", T
         mcTree = TREE;
         mcLabel = TREE == "ntmix_X3872" ? "X(3872) MC" : "#psi(2S) MC";
         dataPath = Form("%s/flat_ntmix_%s_DATA.root", sampleBase.Data(), sampleTag.Data());
-        mcPath = Form("%s/flat_ntmix_%s_MC_%s.root",
-                      sampleBase.Data(), sampleTag.Data(), particleTag.Data());
+        mcPath = Form("%s/flat_ntmix_%s_MC_%s%s.root",
+                      sampleBase.Data(), sampleTag.Data(), particleTag.Data(), mcSampleTag.Data());
     } else if (TREE == "ntKp" || TREE == "ntKstar" || TREE == "ntphi") {
         if (systemNAME != "ppRef" && systemNAME != "PbPb23" && systemNAME != "PbPb24") {
             std::cerr << "[plot2D_dataMC] Unsupported B-meson system: " << systemNAME
@@ -81,59 +79,31 @@ void plot2D_dataMC(TString TREE = "ntmix_PSI2S", TString systemNAME = "ppRef", T
         const TString sampleBase = Form("%s/Bmesons/%s", sharingDir.Data(), systemNAME.Data());
         dataTree = TREE;
         mcTree = TREE;
-        dataPath = Form("%s/flat_%s_%s_DATA.root",
-                        sampleBase.Data(), TREE.Data(), systemNAME.Data());
-        mcPath = Form("%s/flat_%s_%s_MC.root",
-                      sampleBase.Data(), TREE.Data(), systemNAME.Data());
+        dataPath = Form("%s/flat_%s_%s_DATA.root", sampleBase.Data(), TREE.Data(), systemNAME.Data());
+        mcPath = Form("%s/flat_%s_%s_MC.root", sampleBase.Data(), TREE.Data(), systemNAME.Data());
     } else {
         std::cerr << "[plot2D_dataMC] Unsupported tree: " << TREE
-                  << ". Use ntmix_X3872, ntmix_PSI2S, ntKp, ntKstar, or ntphi."
-                  << std::endl;
+                  << ". Use ntmix_X3872, ntmix_PSI2S, ntKp, ntKstar, or ntphi." << std::endl;
         return;
     }
 
-    const TString outDir = Form("2Dplots/%s_%s", outTag.Data(), systemNAME.Data());
+    const TString outDir = Form("2Dplots/%s/%s", dataTree.Data(), systemNAME.Data());
     gSystem->mkdir(outDir, true);
 
     std::cout << "[plot2D_dataMC] TREE   = " << TREE << std::endl;
     std::cout << "[plot2D_dataMC] SYSTEM = " << systemNAME << std::endl;
     std::cout << "[plot2D_dataMC] CUT    = " << cut << std::endl;
+    std::cout << "[plot2D_dataMC] WEIGHT = " << MCWEIGHT << std::endl;
     std::cout << "[plot2D_dataMC] DATA   = " << dataPath << " (" << dataTree << ")" << std::endl;
     std::cout << "[plot2D_dataMC] MC     = " << mcPath << " (" << mcTree << ")" << std::endl;
 
     TFile* dataFile = TFile::Open(dataPath.Data(), "READ");
-    if (!dataFile || dataFile->IsZombie()) {
-        std::cerr << "[plot2D_dataMC] Cannot open DATA file: " << dataPath << std::endl;
-        if (dataFile) { dataFile->Close(); delete dataFile; }
-        return;
-    }
-
     TFile* mcFile = TFile::Open(mcPath.Data(), "READ");
-    if (!mcFile || mcFile->IsZombie()) {
-        std::cerr << "[plot2D_dataMC] Cannot open MC file: " << mcPath << std::endl;
-        if (mcFile) { mcFile->Close(); delete mcFile; }
-        dataFile->Close();
-        delete dataFile;
-        return;
-    }
-
-    TTree* treeData = nullptr;
-    TTree* treeMC = nullptr;
-    dataFile->GetObject(dataTree.Data(), treeData);
-    mcFile->GetObject(mcTree.Data(), treeMC);
-    if (!treeData || !treeMC) {
-        if (!treeData) {
-            std::cerr << "[plot2D_dataMC] Missing DATA tree " << dataTree
-                      << " in " << dataPath << std::endl;
-        }
-        if (!treeMC) {
-            std::cerr << "[plot2D_dataMC] Missing MC tree " << mcTree
-                      << " in " << mcPath << std::endl;
-        }
-        dataFile->Close();
-        mcFile->Close();
-        delete dataFile;
-        delete mcFile;
+    TTree* treeData = dataFile->Get<TTree>(dataTree.Data());
+    TTree* treeMC = mcFile->Get<TTree>(mcTree.Data());
+    // the MC weight must be a branch of the flat MC (pThatreweight): a product weight (pThatXmult, ...) is not one
+    if (!treeMC->GetBranch(MCWEIGHT)) {
+        std::cerr << "[plot2D_dataMC] WARNING: MC weight " << MCWEIGHT << " is not an MC branch, nothing plotted\n";
         return;
     }
 
@@ -181,7 +151,7 @@ void plot2D_dataMC(TString TREE = "ntmix_PSI2S", TString systemNAME = "ppRef", T
         qValueMax = 1.6;
     }
 
-    const int nMaps = 17;
+    const int nMaps = 23;
     MapDef maps[nMaps] = {
         // Original compact set
         {"abs(By)", "Bpt", "|y|", "p_{T} [GeV/c]", "absY_vs_Bpt", 60, 0.0, 60.0, 48, 0.0, 2.4},
@@ -202,7 +172,15 @@ void plot2D_dataMC(TString TREE = "ntmix_PSI2S", TString systemNAME = "ppRef", T
         {"Btktkmass", "abs(By)", "m_{trk trk} [GeV/c^{2}]", "|y|", "Btktkmass_vs_absY", 48, 0.0, 2.4, 80, tktkMassMin, tktkMassMax},
         {"Btktkmass", "Bpt", "m_{trk trk} [GeV/c^{2}]", "p_{T} [GeV/c]", "Btktkmass_vs_Bpt", 60, 0.0, 60.0, 80, tktkMassMin, tktkMassMax},
         {"Btktkmass", "Bchi2Prob", "m_{trk trk} [GeV/c^{2}]", "Bchi2Prob", "Btktkmass_vs_Bchi2Prob", 80, 0.0, 1.0, 80, tktkMassMin, tktkMassMax},
-        {"Btktkmass", "Btrk1Pt", "m_{trk trk} [GeV/c^{2}]", "Btrk1 p_{T} [GeV/c]", "Btktkmass_vs_Btrk1Pt", 60, 0.0, 20.0, 80, tktkMassMin, tktkMassMax}
+        {"Btktkmass", "Btrk1Pt", "m_{trk trk} [GeV/c^{2}]", "Btrk1 p_{T} [GeV/c]", "Btktkmass_vs_Btrk1Pt", 60, 0.0, 20.0, 80, tktkMassMin, tktkMassMax},
+
+        // Cone multiplicity (tracks within dR < 0.5 of the candidate) correlation set
+        {"Bdr5_mult", "Bpt", "N_{trk}(#DeltaR<0.5)", "p_{T} [GeV/c]", "Bdr5_mult_vs_Bpt", 60, 0.0, 60.0, 20, 0.0, 20.0},
+        {"Bdr5_mult", "BtrkLeadPt", "N_{trk}(#DeltaR<0.5)", "leading trk p_{T} [GeV/c]", "Bdr5_mult_vs_BtrkLeadPt", 50, 0.0, 10.0, 20, 0.0, 20.0},
+        {"Bdr5_mult", "nChargedTracks", "N_{trk}(#DeltaR<0.5)", "nChargedTracks", "Bdr5_mult_vs_nChargedTracks", 50, 0.0, 200.0, 20, 0.0, 20.0},
+        {"Bdr5_mult", "abs(By)", "N_{trk}(#DeltaR<0.5)", "|y|", "Bdr5_mult_vs_absY", 48, 0.0, 2.4, 20, 0.0, 20.0},
+        {"Bdr5_mult", "Bmass", "N_{trk}(#DeltaR<0.5)", "B mass [GeV/c^{2}]", "Bdr5_mult_vs_Bmass", 80, bMassMin, bMassMax, 20, 0.0, 20.0},
+        {"Bdr5_mult", "BtrkMaxdR", "N_{trk}(#DeltaR<0.5)", "max trk #DeltaR", "Bdr5_mult_vs_BtrkMaxdR", 50, 0.0, 0.5, 20, 0.0, 20.0}
     };
 
     TString massWindowCut = "";
@@ -211,9 +189,11 @@ void plot2D_dataMC(TString TREE = "ntmix_PSI2S", TString systemNAME = "ppRef", T
     } else if (TREE == "ntmix_X3872") {
         massWindowCut = "(Bmass >= 3.8 && Bmass <= 4.0)";
     }
-    TString drawCut = cut;
+    TString baseCut = cut;
+    if (isNtmixSignal) baseCut = Form("(%s) && Bpt > 7.5 && Bpt < 50 && BQvalue < 0.2", cut.Data());  // Q not applied in flatER
+    TString drawCut = baseCut;
     if (!massWindowCut.IsNull()) {
-        drawCut = Form("(%s) && %s", cut.Data(), massWindowCut.Data());
+        drawCut = Form("(%s) && %s", baseCut.Data(), massWindowCut.Data());
     }
 
     TCanvas canvas("canvas_2d", "", 850, 720);
@@ -224,31 +204,37 @@ void plot2D_dataMC(TString TREE = "ntmix_PSI2S", TString systemNAME = "ppRef", T
 
     for (int i = 0; i < nMaps; ++i) {
         const MapDef &map = maps[i];
-        if (!hasVariableForDraw(treeData, map.yVar) || !hasVariableForDraw(treeData, map.xVar) ||
-            !hasVariableForDraw(treeMC, map.yVar) || !hasVariableForDraw(treeMC, map.xVar)) {
+        const bool drawData = hasVariableForDraw(treeData, map.yVar) && hasVariableForDraw(treeData, map.xVar);
+        const bool drawMC = hasVariableForDraw(treeMC, map.yVar) && hasVariableForDraw(treeMC, map.xVar);
+        if (!drawData && !drawMC) {
             std::cout << "[plot2D_dataMC] Skipping missing map: " << map.yVar << " vs " << map.xVar << std::endl;
             continue;
         }
-
-        TH2F hData(Form("hData_%d", i), Form(";%s;%s;Entries", map.xLabel.Data(), map.yLabel.Data()), map.xBins, map.xMin, map.xMax, map.yBins, map.yMin, map.yMax);
-        treeData->Draw(Form("%s:%s>>%s", map.yVar.Data(), map.xVar.Data(), hData.GetName()), drawCut, "goff");
-        hData.SetDirectory(nullptr);
-        hData.Draw("COLZ");
 
         TLatex latex;
         latex.SetNDC();
         latex.SetTextFont(42);
         latex.SetTextSize(0.035);
+
+        if (drawData) {
+        TH2F hData(Form("hData_%d", i), Form(";%s;%s;Entries", map.xLabel.Data(), map.yLabel.Data()), map.xBins, map.xMin, map.xMax, map.yBins, map.yMin, map.yMax);
+        treeData->Draw(Form("%s:%s>>%s", map.yVar.Data(), map.xVar.Data(), hData.GetName()), drawCut, "goff");
+        hData.SetDirectory(nullptr);
+        hData.Draw("COLZ");
+
         latex.DrawLatex(0.15, 0.91, Form("%s DATA", systemNAME.Data()));
         canvas.SaveAs(Form("%s/%s_%s_DATA_%s.pdf", outDir.Data(), outTag.Data(), systemNAME.Data(), map.tag.Data()));
+        }
 
+        if (drawMC) {
         TH2F hMC(Form("hMC_%d", i), Form(";%s;%s;Entries", map.xLabel.Data(), map.yLabel.Data()), map.xBins, map.xMin, map.xMax, map.yBins, map.yMin, map.yMax);
         treeMC->Draw(Form("%s:%s>>%s", map.yVar.Data(), map.xVar.Data(), hMC.GetName()),
-                 mcSelection(treeMC, drawCut), "goff");
+                 Form("(%s) * %s", drawCut.Data(), MCWEIGHT.Data()), "goff");
         hMC.SetDirectory(nullptr);
         hMC.Draw("COLZ");
         latex.DrawLatex(0.15, 0.91, Form("%s %s", systemNAME.Data(), mcLabel.Data()));
         canvas.SaveAs(Form("%s/%s_%s_MC_%s.pdf", outDir.Data(), outTag.Data(), systemNAME.Data(), map.tag.Data()));
+        }
     }
 
     dataFile->Close();

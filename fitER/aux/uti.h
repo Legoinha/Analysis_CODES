@@ -28,6 +28,8 @@
 #include <RooBifurGauss.h>
 #include <RooCmdArg.h>
 #include <TLegend.h>
+#include <map>
+#include "TPaveText.h"
 #include <TLatex.h>
 #include <fstream>
 #include <string>
@@ -80,11 +82,7 @@ using namespace std;
 
 
 
-inline double GetSignificance(
-	RooWorkspace* ws,
-	int count,
-	RooRealVar* mass,
-	double nSigma = 2.0)
+inline double GetSignificance(RooWorkspace* ws, int count, RooRealVar* mass, double nSigma = 2.0)
 {
 	if (!ws || !mass) return -1.0;
 
@@ -386,6 +384,44 @@ inline TString FitParticleLabel(TString tree, bool bold = false)
 	return label;
 }
 
+// The columns of a fit plot. Left, under the particle label: the legend down to NDC height LEGBOTTOM, then the fitted
+// parameters of MODEL (when PARAMS), their box shrunk to 0.04 per line (paramOn spaces 0.06). Right (NDC x > 0.66),
+// down to NDC height RIGHTBOTTOM: the labels of a data fit (1 when there are none). The maximum of FRAME rises until the
+// data drawn in PAD stay below both columns.
+inline void FitColumns(RooPlot* frame, TPad* pad, RooAbsPdf* model, const char* dataName, double legBottom, bool params,
+                       double rightBottom)
+{
+	double bottom = legBottom;
+	if (params) {
+		model->paramOn(frame, RooFit::Layout(0.17, 0.47, legBottom - 0.01), RooFit::Format("NEU", RooFit::AutoPrecision(2)));
+		frame->getAttFill()->SetFillStyle(0);  // the box of the parameters, the last item of the frame
+		frame->getAttLine()->SetLineWidth(0);
+		frame->getAttText()->SetTextSize(0.030);
+		TPaveText* box = static_cast<TPaveText*>(frame->findObject(Form("%s_paramBox", model->GetName())));
+		box->SetY1(box->GetY2() - 0.04 * box->GetSize());
+		bottom = box->GetY1();
+	}
+	const double xMin = frame->GetXaxis()->GetXmin(), xMax = frame->GetXaxis()->GetXmax();
+	const double toX = (xMax - xMin) / (1 - pad->GetLeftMargin() - pad->GetRightMargin());
+	const double xLeft = xMin + (0.47 - pad->GetLeftMargin()) * toX, xRight = xMin + (0.66 - pad->GetLeftMargin()) * toX;
+	RooHist* h = frame->getHist(dataName);
+	double yLeft = 0.0, yRight = 0.0;
+	for (int k = 0; k < h->GetN(); ++k) {
+		const double x1 = h->GetPointX(k) - h->GetErrorXlow(k), x2 = h->GetPointX(k) + h->GetErrorXhigh(k);
+		const double y = h->GetPointY(k) + h->GetErrorYhigh(k);
+		if (x2 > xMin && x1 < xLeft) yLeft = std::max(yLeft, y);
+		if (x2 > xRight && x1 < xMax) yRight = std::max(yRight, y);
+	}
+	const double low = pad->GetBottomMargin(), high = 1 - pad->GetTopMargin();
+	frame->SetMaximum(std::max({frame->GetMaximum(), yLeft * (high - low) / (bottom - 0.02 - low),
+	                            yRight * (high - low) / (rightBottom - 0.02 - low)}));
+}
+
+// Integrated luminosity of each system, pb^-1 for ppRef and nb^-1 for PbPb: the CMS header and the luminosity label of the fits
+inline const std::map<TString, double> LUMI = {
+	{"ppRef", 455.7}, {"PbPb23", 1.72}, {"PbPb24", 1.67}, {"PbPb25", 2.31}, {"PbPb26", 2.55},
+	{"PbPb2325", 5.70}, {"PbPb2326", 8.25}};
+
 inline void DrawCmsHeader(
 	TPad* pad,
 	TString COLsystem = "",
@@ -394,14 +430,14 @@ inline void DrawCmsHeader(
 	float yOffset = 0.30)
 {
 	if (!pad) return;
+	static const std::map<TString, TString> collision = {
+		{"ppRef", "pp #sqrt{s}"}, {"PbPb23", "PbPb23' #sqrt{s_{NN}}"},
+		{"PbPb24", "PbPb24' #sqrt{s_{NN}}"}, {"PbPb25", "PbPb25' #sqrt{s_{NN}}"}, {"PbPb26", "PbPb26' #sqrt{s_{NN}}"},
+		{"PbPb2325", "PbPb23-25' #sqrt{s_{NN}}"}, {"PbPb2326", "run 3 PbPb #sqrt{s_{NN}}"}};
 	TString rightText = "";
-	if (COLsystem=="ppRef" || COLsystem=="ppRef_nonPrompt") rightText = "pp #sqrt{s}=5.36 TeV, (L=455.7 pb^{-1})" ;
-	else if (COLsystem=="PbPb18") rightText = "PbPb18' #sqrt{s_{NN}}=5.36 TeV, (L=1.7 nb^{-1})"  ;
-	else if (COLsystem=="PbPb23") rightText = "PbPb23' #sqrt{s_{NN}}=5.36 TeV, (L=1.72 nb^{-1})" ;
-	else if (COLsystem=="PbPb24") rightText = "PbPb24' #sqrt{s_{NN}}=5.36 TeV, (L=1.67 nb^{-1})" ;
-	else if (COLsystem=="PbPb25") rightText = "PbPb25' #sqrt{s_{NN}}=5.36 TeV, (L=2.31 nb^{-1})" ;
-	else if (COLsystem=="PbPb26") rightText = "PbPb26' #sqrt{s_{NN}}=5.36 TeV, (L=2.55 nb^{-1})" ;
-
+	COLsystem.ReplaceAll("_nonPrompt", "");  // the B-enriched fits and validations of a system: its header
+	if (collision.count(COLsystem)) rightText = Form("%s=5.36 TeV, (L=%g %s)", collision.at(COLsystem).Data(), LUMI.at(COLsystem),
+	                                                 COLsystem == "ppRef" ? "pb^{-1}" : "nb^{-1}");
 
 	pad->cd();
 	const float l = pad->GetLeftMargin();
@@ -419,7 +455,7 @@ inline void DrawCmsHeader(
 	latex.DrawLatex(l+0.04, y, leftText);
 	latex.SetTextAlign(31);
 	latex.SetTextSize(textSize-0.015);
-	latex.DrawLatex(1.f - r +0.06, y, rightText);
+	latex.DrawLatex(std::min(1.f - r + 0.06f, 0.98f), y, rightText);  // inside the pad when its right margin is narrow
 }
 
 
@@ -451,14 +487,8 @@ struct SystVariationConfig {
 
 inline std::vector<SystVariationConfig> GetBackgroundSystematicModels(const TString& tree)
 {
-	if (tree == "ntphi")  {//3rd-order Chebyshev
-		return {{"2nd", "2nd-order Chebyshev"}, {"4th", "4th-order Chebyshev"}};
-	}
-	if (tree == "ntKstar"){//3rd-order Chebyshev
-		return {{"2nd", "2nd-order Chebyshev"}, {"4th", "4th-order Chebyshev"}};
-	}
-	if (tree == "ntKp")  {//Exponential
-		return {{"2nd", "2nd-order Chebyshev"}, {"3rd", "3rd-order Chebyshev"}};
+	if (tree == "ntKp" || tree == "ntKstar" || tree == "ntphi") {//Exponential; only the 2nd-order Chebyshev variation (2026-11-22)
+		return {{"2nd", "2nd-order Chebyshev"}};
 	}
 	if (tree == "ntmix_X3872" || tree == "ntmix_PSI2S") {//2nd-order Chebyshev
 		return {{"3rd", "3rd-order Chebyshev"}};
@@ -466,20 +496,22 @@ inline std::vector<SystVariationConfig> GetBackgroundSystematicModels(const TStr
 	return {};
 }
 
+// Every tree: the nominal fit fixes the signal mean to the MC one; the floating mean is the signal variation "floating"
+// (roofitB.h, combinedANA/roofitCombined.h).
 inline std::vector<SystVariationConfig> GetSignalSystematicModels(const TString& tree)
 {
 
 	if (tree == "ntphi")  {// Double Gaussian
-		return {{"1gauss", "Gaussian"}, {"fixed", "Fixed mean"}};
+		return {{"1gauss", "Gaussian"}, {"floating", "Floating mean"}};
 	}
 	if (tree == "ntKstar"){// Double Gaussian
-		return {{"3gauss", "Triple Gaussian"}, {"gauss_cb", "Gaussian + Crystal Ball"}, {"fixed", "Fixed mean"}};
+		return {{"3gauss", "Triple Gaussian"}, {"gauss_cb", "Gaussian + Crystal Ball"}, {"floating", "Floating mean"}};
 	}
 	if (tree == "ntKp")  {// Double Gaussian
-		return {{"3gauss", "Triple Gaussian"}, {"gauss_cb", "Gaussian + Crystal Ball"}, {"fixed", "Fixed mean"}};
+		return {{"3gauss", "Triple Gaussian"}, {"gauss_cb", "Gaussian + Crystal Ball"}, {"floating", "Floating mean"}};
 	}
 	if (tree == "ntmix_X3872" || tree == "ntmix_PSI2S") {// Double Gaussian
-		return {{"3gauss", "Triple Gaussian"}, {"fixed", "Fixed mean"}};
+		return {{"3gauss", "Triple Gaussian"}, {"floating", "Floating mean"}};
 	}
 	return {};
 }
@@ -523,19 +555,6 @@ inline std::string GetSystematicColumnLabel(const TString& var, double lowEdge, 
   else if (var == "CentBin") { clabel << lowEdge << "$\\leq Cent<$" << highEdge ;}
   else { clabel << lowEdge << "$\\leq$" << var.Data() << "$<$" << highEdge  ;}
 	return clabel.str();
-}
-
-inline std::vector<std::string> GetGeneralSystematicLabels()
-{
-	return {"Background PDF", "Signal PDF", "Total Systematic"};
-}
-
-inline std::vector<std::vector<double> > BuildGeneralSystematicNumbers(
-	const std::vector<std::vector<double> >& general_syst,
-	const std::vector<std::vector<double> >& stat_error)
-{
-	(void)stat_error;
-	return general_syst;
 }
 
 
@@ -644,6 +663,95 @@ inline void WriteSystematicsTablesDocument(
 	std::vector<std::vector<std::vector<double> > > table_numbers = {signal_numbers, back_numbers, general_numbers};
 
 	latex_tables_document(filename, table_n_cols, table_n_lines, table_col_names, table_labels, table_numbers);
+}
+
+// The tag of one analysis bin of a binned fit, e.g. Bpt_7p5_12p5, CentBin_0_10: names the validation sPlot of the bin,
+// plotER/Validation/Compare_<SYSTEM>/<TREE>/sPlot/sPlot_<TREE>_<SYSTEM>_<tag>.root (the inclusive fit: _inclusive),
+// which the Acc x Eff correction reads.
+inline TString AnalysisBinTag(const TString& var, double low, double high)
+{
+	TString tag = Form("%s_%g_%g", var.Data(), low, high);
+	tag.ReplaceAll(".", "p");
+	return tag;
+}
+
+// The signal region and sidebands of analysis bin N of a fit (workspace ws_nominal, snapshot nominalPars_bin<N>), in
+// units of the effective width of its signal, sigma_eff = scale * sqrt(f sigma1^2 + (1 - f) sigma2^2) (the double
+// Gaussian of every tree; the B0 one is its right-tag part): signal region mean +- 2 sigma_eff, sidebands 4-8 sigma_eff
+// on both sides (B+: above the peak only, the partially reconstructed B fill the low side), within the fitted mass
+// range. sidebandScale (w_SB in the plots) scales the sideband count to the background in the signal region: the
+// integral of the fitted background (every component of the model but the signal, with its yield) over the signal
+// region over the one over the sidebands.
+// Used by the validation (sideband-subtracted distributions) and by Acc x Eff (sideband-subtracted <1/(Acc x Eff)>).
+// the regions in units of sigma_eff: signal region +-kSignalNSigma, sidebands kSidebandInNSigma-kSidebandOutNSigma
+constexpr double kSignalNSigma = 2.0, kSidebandInNSigma = 4.0, kSidebandOutNSigma = 8.0;
+
+struct MassRegions {
+	double signalNSigma;
+	double sidebandInNSigma;
+	double sidebandOutNSigma;
+	double mean;
+	double sigma;
+	double signalLow;
+	double signalHigh;
+	std::vector<std::pair<double, double>> sidebands;
+	double sidebandScale;
+
+	bool InSignal(double m) const { return m > signalLow && m < signalHigh; }
+	bool InSideband(double m) const
+	{
+		for (const auto& s : sidebands) {
+			if (m > s.first && m < s.second) return true;
+		}
+		return false;
+	}
+};
+
+inline MassRegions GetMassRegions(RooWorkspace* ws, int bin, const TString& tree)
+{
+	const double signalNSigma = kSignalNSigma, sidebandInNSigma = kSidebandInNSigma, sidebandOutNSigma = kSidebandOutNSigma;
+	ws->loadSnapshot(Form("nominalPars_bin%d", bin));
+	RooRealVar* mass = ws->var("Bmass");
+	const double f = ws->var(Form("sig1frac%d_", bin))->getVal();
+	const double sigma1 = ws->var(Form("sigma1%d_", bin))->getVal();
+	const double sigma2 = ws->var(Form("sigma2%d_", bin))->getVal();
+
+	MassRegions r;
+	r.signalNSigma = signalNSigma;
+	r.sidebandInNSigma = sidebandInNSigma;
+	r.sidebandOutNSigma = sidebandOutNSigma;
+	r.mean = ws->var(Form("mean%d_", bin))->getVal();
+	r.sigma = std::sqrt(f * sigma1 * sigma1 + (1.0 - f) * sigma2 * sigma2) * ws->var("scale")->getVal();
+	r.signalLow = r.mean - signalNSigma * r.sigma;
+	r.signalHigh = r.mean + signalNSigma * r.sigma;
+	if (tree != "ntKp") {
+		r.sidebands.push_back({std::max(mass->getMin(), r.mean - sidebandOutNSigma * r.sigma),
+		                       r.mean - sidebandInNSigma * r.sigma});
+	}
+	r.sidebands.push_back({r.mean + sidebandInNSigma * r.sigma,
+	                       std::min(mass->getMax(), r.mean + sidebandOutNSigma * r.sigma)});
+
+	mass->setRange("regionSignal", r.signalLow, r.signalHigh);
+	for (std::size_t s = 0; s < r.sidebands.size(); ++s) {
+		mass->setRange(Form("regionSideband%zu", s), r.sidebands[s].first, r.sidebands[s].second);
+	}
+	RooAddPdf* model = static_cast<RooAddPdf*>(ws->pdf(Form("model%d_", bin)));
+	double backgroundSignal = 0.0, backgroundSideband = 0.0;
+	for (int i = 0; i < model->pdfList().getSize(); ++i) {
+		RooAbsPdf* pdf = static_cast<RooAbsPdf*>(model->pdfList().at(i));
+		if (TString(pdf->GetName()).BeginsWith("sig")) continue;
+		const double yield = static_cast<RooAbsReal*>(model->coefList().at(i))->getVal();
+		std::unique_ptr<RooAbsReal> inSignal(
+			pdf->createIntegral(*mass, RooFit::NormSet(*mass), RooFit::Range("regionSignal")));
+		backgroundSignal += yield * inSignal->getVal();
+		for (std::size_t s = 0; s < r.sidebands.size(); ++s) {
+			std::unique_ptr<RooAbsReal> inSideband(
+				pdf->createIntegral(*mass, RooFit::NormSet(*mass), RooFit::Range(Form("regionSideband%zu", s))));
+			backgroundSideband += yield * inSideband->getVal();
+		}
+	}
+	r.sidebandScale = backgroundSignal / backgroundSideband;
+	return r;
 }
 
 inline void WriteFitMetadata(TDirectory* dir, const TString& tree, const TString& var, const TString& system, const TString& cut, const std::vector<double>& bins, double massMin, double massMax, int nMassBinsVal)

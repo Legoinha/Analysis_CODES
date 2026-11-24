@@ -8,7 +8,7 @@ using namespace RooFit;
 using namespace std;
 
 Int_t _count=0;
-RooFitResult *fit(TString system, TString variation, TString pdf, TString tree, TCanvas* c, TCanvas* cMC, RooDataSet* ds, RooDataSet* dsMC, RooRealVar* mass, float binmin, float binmax, RooWorkspace& w, RooWorkspace& wMC, TString which_var, int NBIN){
+RooFitResult *fit(TString system, TString variation, TString pdf, TString tree, TCanvas* c, TCanvas* cMC, TCanvas* cMCWT, RooDataSet* ds, RooDataSet* dsMC, RooRealVar* mass, float binmin, float binmax, RooWorkspace& w, RooWorkspace& wMC, TString which_var, int NBIN){
 	double init_mean = Bs_MASS;
 	if (tree == "ntKp") init_mean = Bu_MASS;
 	else if (tree == "ntKstar") init_mean = Bd_MASS;
@@ -18,13 +18,15 @@ RooFitResult *fit(TString system, TString variation, TString pdf, TString tree, 
 	double init_sigma1 = 0.01, init_sigma2 = 0.005, min_sigma1 = 0.001, max_sigma1 = 0.1, min_sigma2 = 0.001, max_sigma2 = 0.1;
 	if (system.Contains("nonPrompt")) { init_sigma1 = 0.01; init_sigma2 = 0.005; min_sigma1 = 0.005; max_sigma1 = 0.1; min_sigma2 = 0.004; max_sigma2 = 0.01; }
 
-	RooRealVar mean(Form("mean%d_%s", _count, pdf.Data()), "", init_mean, init_mean - 0.01, init_mean + 0.01);
+	// X(3872) and psi(2S): few signal candidates on a large background, the mean stays within 3 MeV of the nominal mass
+	const double meanRange = (tree == "ntmix_X3872" || tree == "ntmix_PSI2S") ? 0.003 : 0.01;
+	RooRealVar mean(Form("mean%d_%s", _count, pdf.Data()), "", init_mean, init_mean - meanRange, init_mean + meanRange);
 	RooRealVar sigma1(Form("sigma1%d_%s", _count, pdf.Data()), "", init_sigma1, min_sigma1, max_sigma1);
 	RooRealVar sigma2(Form("sigma2%d_%s", _count, pdf.Data()), "", init_sigma2, min_sigma2, max_sigma2);
 	RooRealVar sigma3(Form("sigma3%d_%s", _count, pdf.Data()), "", 0.01, 0.001, 0.03);
 	RooRealVar sigma4cb(Form("sigma4cb%d_%s", _count, pdf.Data()), "", 0.005, 0.001, 0.05);
-	RooRealVar alpha(Form("alpha%d_%s", _count, pdf.Data()), "", 4., 0, 15);
-	RooRealVar n(Form("n_%d_%s", _count, pdf.Data()), "", 10, -100, 200);
+	RooRealVar alpha(Form("alpha%d_%s", _count, pdf.Data()), "", 4., 0.5, 5);   // as roofitCombined.h (2026-11-23)
+	RooRealVar n(Form("n_%d_%s", _count, pdf.Data()), "", 10, 1, 50);
 	RooRealVar* scale = new RooRealVar("scale", "scale", 1, 0.9, 1.15);
 	RooProduct scaled_sigma1(Form("scaled_sigma1%d_%s", _count, pdf.Data()), "scaled_sigma1", RooArgList(*scale, sigma1));
 	RooProduct scaled_sigma2(Form("scaled_sigma2%d_%s", _count, pdf.Data()), "scaled_sigma2", RooArgList(*scale, sigma2));
@@ -38,12 +40,30 @@ RooFitResult *fit(TString system, TString variation, TString pdf, TString tree, 
 	RooRealVar sig2frac(Form("sig2frac%d_%s", _count, pdf.Data()), "", 0.5, 0.01, 1);
 
 	RooAddPdf* sig = nullptr;
-	if ((variation == "" && pdf == "") || variation == "background" || (variation == "signal" && pdf == "fixed")) sig = new RooAddPdf(Form("sig_doubleG%d_%s", _count, pdf.Data()), "", RooArgList(sig1, sig2), sig1frac);
+	if ((variation == "" && pdf == "") || variation == "background" || (variation == "signal" && pdf == "floating")) sig = new RooAddPdf(Form("sig_doubleG%d_%s", _count, pdf.Data()), "", RooArgList(sig1, sig2), sig1frac);
 	if (variation == "signal" && pdf == "1gauss") sig = new RooAddPdf(Form("sig_Gaussian%d_%s", _count, pdf.Data()), "", RooArgList(sig1), RooArgList(), true);
 	if (variation == "signal" && pdf == "3gauss") sig = new RooAddPdf(Form("sig_tripleG%d_%s", _count, pdf.Data()), "", RooArgList(sig1, sig2, sig3), RooArgList(sig1frac, sig2frac), true);
 	if (variation == "signal" && pdf == "gauss_cb") sig = new RooAddPdf(Form("sig_gaussCB%d_%s", _count, pdf.Data()), "", RooArgList(sig1, CB), sig1frac);
 
-	RooRealVar* nsigMC = new RooRealVar(Form("nsigMC%d_%s", _count, pdf.Data()), "", dsMC->sumEntries(), 0.9 * dsMC->sumEntries(), 1.1 * dsMC->sumEntries());
+	// B0: the candidates with the K and pi masses swapped (wrong tag, WT: Bgen == 41000) are a signal of their own shape,
+	// a double Gaussian at the right-tag (RT) mean plus an offset, its widths x scale. The RT shape comes from the RT MC,
+	// the WT shape from the WT MC; both and the WT fraction of the MC signal are then fixed: the signal is RT + WT.
+	// The other trees have no WT candidates (their RT MC is their whole MC).
+	RooDataSet* dsRT = (RooDataSet*) dsMC->reduce("Bgen != 41000");
+	RooDataSet* dsWT = (RooDataSet*) dsMC->reduce("Bgen == 41000");
+	RooRealVar dmeanWT(Form("dmeanWT%d_%s", _count, pdf.Data()), "", 0., -0.05, 0.05);
+	RooFormulaVar meanWT(Form("meanWT%d_%s", _count, pdf.Data()), "@0+@1", RooArgList(mean, dmeanWT));
+	RooRealVar sigmaWT1(Form("sigmaWT1%d_%s", _count, pdf.Data()), "", 0.04, 0.005, 0.3);
+	RooRealVar sigmaWT2(Form("sigmaWT2%d_%s", _count, pdf.Data()), "", 0.1, 0.005, 0.3);
+	RooRealVar sigWT1frac(Form("sigWT1frac%d_%s", _count, pdf.Data()), "", 0.7, 0.01, 1);
+	RooProduct scaled_sigmaWT1(Form("scaled_sigmaWT1%d_%s", _count, pdf.Data()), "", RooArgList(*scale, sigmaWT1));
+	RooProduct scaled_sigmaWT2(Form("scaled_sigmaWT2%d_%s", _count, pdf.Data()), "", RooArgList(*scale, sigmaWT2));
+	RooGaussian sigWT1(Form("sigWT1%d_%s", _count, pdf.Data()), "", *mass, meanWT, scaled_sigmaWT1);
+	RooGaussian sigWT2(Form("sigWT2%d_%s", _count, pdf.Data()), "", *mass, meanWT, scaled_sigmaWT2);
+	RooAddPdf sigWT(Form("sig_WT%d_%s", _count, pdf.Data()), "", RooArgList(sigWT1, sigWT2), sigWT1frac);
+	RooRealVar fracWT(Form("fracWT%d_%s", _count, pdf.Data()), "", dsWT->sumEntries() / dsMC->sumEntries());
+
+	RooRealVar* nsigMC = new RooRealVar(Form("nsigMC%d_%s", _count, pdf.Data()), "", dsRT->sumEntries(), 0.9 * dsRT->sumEntries(), 1.1 * dsRT->sumEntries());
 	RooAddPdf* modelMC = new RooAddPdf(Form("modelMC%d_%s", _count, pdf.Data()), "", RooArgList(*sig), RooArgList(*nsigMC));
 	scale->setConstant();
 
@@ -52,7 +72,14 @@ RooFitResult *fit(TString system, TString variation, TString pdf, TString tree, 
 	else if (tree == "ntmix_X3872") mass->setRange("signal", init_mean - 0.035, init_mean + 0.035);
 	else if (tree == "ntmix_PSI2S") mass->setRange("signal", init_mean - 0.03, init_mean + 0.03);
 
-	RooFitResult* fitResultMC = modelMC->fitTo(*dsMC, Save(), Extended(), Range("signal"), SumW2Error(true));
+	RooFitResult* fitResultMC = modelMC->fitTo(*dsRT, Save(), Extended(), Range("signal"), AsymptoticError(true), EvalBackend("cpu"));
+	RooAddPdf* sigRT = sig;
+	if (tree == "ntKstar") {
+		mean.setConstant();
+		sigWT.fitTo(*dsWT, AsymptoticError(true), EvalBackend("cpu"));
+		mean.setConstant(false);
+		sig = new RooAddPdf(Form("sig_RTWT%d_%s", _count, pdf.Data()), "", RooArgList(sigWT, *sig), fracWT);
+	}
 	if (variation == "" && pdf == "") {
 		wMC.import(*dsMC);
 		wMC.import(*modelMC, RecycleConflictNodes());
@@ -61,17 +88,6 @@ RooFitResult *fit(TString system, TString variation, TString pdf, TString tree, 
 		delete mcFitParameters;
 	}
 	w.import(*nsigMC);
-
-	cMC->Clear();
-	cMC->cd();
-	TPad* pMC1 = new TPad(Form("pMC1_%d", _count), Form("pMC1_%d", _count), 0., 0., 1., 1.);
-	pMC1->SetBorderMode(1);
-	pMC1->SetFrameBorderMode(0);
-	pMC1->SetBorderSize(2);
-	pMC1->SetBottomMargin(0.22);
-	pMC1->SetLeftMargin(0.14);
-	pMC1->SetRightMargin(0.04);
-	pMC1->Draw();
 
 	double xMinPlot = mass->getMin();
 	double xMaxPlot = mass->getMax();
@@ -85,46 +101,68 @@ RooFitResult *fit(TString system, TString variation, TString pdf, TString tree, 
 	else if (tree == "ntKstar") xTtile_decayC = "m_{J/#psi #pi^{+} K^{-}} [GeV/c^{2}]";
 	else if (tree == "ntKp") xTtile_decayC = "m_{J/#psi K^{+}} [GeV/c^{2}]";
 
-	RooPlot* frameMC = mass->frame(Range(xMinPlot, xMaxPlot));
-	frameMC->SetTitle("");
-	frameMC->GetYaxis()->SetTitle(TString::Format("Events / (%g MeV/c^{2})", (mass->getMax() - mass->getMin()) / NBIN * 1000));
-	frameMC->GetYaxis()->SetTitleOffset(2.15);
-	frameMC->GetYaxis()->SetTitleSize(0.035);
-	frameMC->GetXaxis()->SetTitle(xTtile_decayC);
-	frameMC->GetXaxis()->SetTitleSize(0.030);
-	frameMC->GetXaxis()->SetTitleOffset(1.10);
-	frameMC->GetXaxis()->CenterTitle();
-	frameMC->GetYaxis()->SetTitleFont(42);
-	frameMC->GetXaxis()->SetLabelFont(42);
-	frameMC->GetYaxis()->SetLabelFont(42);
-	frameMC->GetXaxis()->SetLabelOffset(0.012);
-	frameMC->GetXaxis()->SetLabelSize(0.031);
-	frameMC->GetXaxis()->SetTickLength(0.035);
-	frameMC->GetYaxis()->SetTitleSize(0.027);
-	frameMC->GetYaxis()->SetLabelSize(0.027);
-	frameMC->SetStats(0);
-
-	pMC1->cd();
 	const int signalColor = (tree == "ntmix_PSI2S") ? kOrange - 2 : kOrange - 3;
-	dsMC->plotOn(frameMC, Name(Form("dsMC%d_%s", _count, pdf.Data())), Binning(NBIN), MarkerSize(0.5), MarkerStyle(8), LineColor(1), LineWidth(1));
-	modelMC->plotOn(frameMC, Name(Form("sigMC%d_%s", _count, pdf.Data())), Range("signal"), NormRange("signal"), Normalization(nsigMC->getVal(), RooAbsReal::NumEvent), DrawOption("LF"), FillStyle(3002), FillColor(signalColor), LineStyle(7), LineColor(signalColor), LineWidth(1));
-	modelMC->plotOn(frameMC, Name(Form("modelMCcurve%d_%s", _count, pdf.Data())), DrawOption("L"), LineWidth(0));
-	modelMC->paramOn(frameMC, Layout(0.18, 0.48, 0.78), Format("NEU", AutoPrecision(2)));
-	frameMC->getAttFill()->SetFillStyle(0);
-	frameMC->getAttLine()->SetLineWidth(0);
-	frameMC->Draw();
-	TLatex* mesonNameMC = new TLatex(0.2, 0.85, FitParticleLabel(tree, true));
-	setupLABELS(mesonNameMC, 0.060, true);
-	cMC->RedrawAxis();
 
-	TLegend* legMC = new TLegend(0.6, 0.78, 0.92, 0.90, NULL, "brNDC");
-	legMC->SetBorderSize(0);
-	legMC->SetTextSize(0.035);
-	legMC->SetTextFont(42);
-	legMC->SetFillStyle(0);
-	legMC->AddEntry(frameMC->findObject(Form("dsMC%d_%s", _count, pdf.Data())), "Signal MC", "lp");
-	legMC->AddEntry(frameMC->findObject(Form("sigMC%d_%s", _count, pdf.Data())), "Signal PDF", "f");
-	legMC->Draw();
+	// The MC fit on CV: the right-tag one (the signal MC of every tree but B0) or, B0, the wrong-tag one (cMCWT)
+	auto drawMC = [&](TCanvas* cv, bool wrongTag) {
+		RooDataSet* dsPlot = wrongTag ? dsWT : dsRT;
+		RooAbsPdf* pdfMC = wrongTag ? static_cast<RooAbsPdf*>(&sigWT) : static_cast<RooAbsPdf*>(modelMC);
+		const TString range = wrongTag ? "all" : "signal";
+		const int color = wrongTag ? kYellow + 1 : signalColor;
+		cv->Clear();
+		cv->cd();
+		TPad* pMC1 = new TPad(Form("pMC1_%d_%d", _count, wrongTag), "", 0., 0., 1., 1.);
+		pMC1->SetBorderMode(1);
+		pMC1->SetFrameBorderMode(0);
+		pMC1->SetBorderSize(2);
+		pMC1->SetBottomMargin(0.22);
+		pMC1->SetLeftMargin(0.14);
+		pMC1->SetRightMargin(0.04);
+		pMC1->Draw();
+
+		RooPlot* frameMC = mass->frame(Range(xMinPlot, xMaxPlot));
+		frameMC->SetTitle("");
+		frameMC->GetYaxis()->SetTitle(TString::Format("Events / (%g MeV/c^{2})", (mass->getMax() - mass->getMin()) / NBIN * 1000));
+		frameMC->GetYaxis()->SetTitleOffset(2.15);
+		frameMC->GetYaxis()->SetTitleSize(0.035);
+		frameMC->GetXaxis()->SetTitle(xTtile_decayC);
+		frameMC->GetXaxis()->SetTitleSize(0.030);
+		frameMC->GetXaxis()->SetTitleOffset(1.10);
+		frameMC->GetXaxis()->CenterTitle();
+		frameMC->GetYaxis()->SetTitleFont(42);
+		frameMC->GetXaxis()->SetLabelFont(42);
+		frameMC->GetYaxis()->SetLabelFont(42);
+		frameMC->GetXaxis()->SetLabelOffset(0.012);
+		frameMC->GetXaxis()->SetLabelSize(0.031);
+		frameMC->GetXaxis()->SetTickLength(0.035);
+		frameMC->GetYaxis()->SetTitleSize(0.027);
+		frameMC->GetYaxis()->SetLabelSize(0.027);
+		frameMC->SetStats(0);
+
+		pMC1->cd();
+		dsPlot->plotOn(frameMC, Name(Form("dsMC%d_%s", _count, pdf.Data())), Binning(NBIN), MarkerSize(0.5), MarkerStyle(8), LineColor(1), LineWidth(1));
+		pdfMC->plotOn(frameMC, Name(Form("sigMC%d_%s", _count, pdf.Data())), Range(range), NormRange(range), Normalization(wrongTag ? dsWT->sumEntries() : nsigMC->getVal(), RooAbsReal::NumEvent), DrawOption("LF"), FillStyle(3002), FillColor(color), LineStyle(7), LineColor(color), LineWidth(1));
+		pdfMC->plotOn(frameMC, Name(Form("modelMCcurve%d_%s", _count, pdf.Data())), DrawOption("L"), LineWidth(0));
+		frameMC->SetMinimum(0);
+		frameMC->SetMaximum(2.6 * frameMC->GetMaximum());
+		FitColumns(frameMC, pMC1, pdfMC, Form("dsMC%d_%s", _count, pdf.Data()), 0.69, true, 1.0);
+		frameMC->Draw();
+		TLatex* mesonNameMC = new TLatex(0.2, 0.85, FitParticleLabel(tree, true));
+		setupLABELS(mesonNameMC, 0.060, true);
+		cv->RedrawAxis();
+
+		const TString kind = wrongTag ? "Wrong-tag" : (tree == "ntKstar" ? "Right-tag" : "Signal");
+		TLegend* legMC = new TLegend(0.17, 0.69, 0.45, 0.78, NULL, "brNDC");  // under the particle label
+		legMC->SetBorderSize(0);
+		legMC->SetTextSize(0.035);
+		legMC->SetTextFont(42);
+		legMC->SetFillStyle(0);
+		legMC->AddEntry(frameMC->findObject(Form("dsMC%d_%s", _count, pdf.Data())), kind + " MC", "lp");
+		legMC->AddEntry(frameMC->findObject(Form("sigMC%d_%s", _count, pdf.Data())), kind + " PDF", "f");
+		legMC->Draw();
+	};
+	drawMC(cMC, false);
+	if (tree == "ntKstar") drawMC(cMCWT, true);
 
 	double n_signal_initial = ds->sumEntries(TString::Format("abs(Bmass-%g)<%g", init_mean, (tree == "ntmix_X3872" || tree == "ntmix_PSI2S") ? 0.005 : 0.05));
 	const double nsigInit = std::max(0.0, n_signal_initial * 0.4);
@@ -135,17 +173,16 @@ RooFitResult *fit(TString system, TString variation, TString pdf, TString tree, 
 	RooRealVar a0(Form("a0%d_%s", _count, pdf.Data()), "", -0.35, -2, 2);
 	RooRealVar a1(Form("a1%d_%s", _count, pdf.Data()), "", -0.05, -2, 2);
 	RooRealVar a2(Form("a2%d_%s", _count, pdf.Data()), "", 0.01, -2, 2);
-	RooRealVar a3(Form("a3%d_%s", _count, pdf.Data()), "", 0, -2, 2);
 	RooChebychev bkg_2nd(Form("bkg%d_%s", _count, pdf.Data()), "", *mass, RooArgList(a0, a1));
 	RooChebychev bkg_3rd(Form("bkg%d_%s", _count, pdf.Data()), "", *mass, RooArgSet(a0, a1, a2));
-	RooChebychev bkg_4th(Form("bkg%d_%s", _count, pdf.Data()), "", *mass, RooArgSet(a0, a1, a2, a3));
 	RooRealVar lambda(Form("lambda%d_%s", _count, pdf.Data()), "lambda", -0.5, -5., 0.1);
 	RooExponential bkg(Form("bkg%d_%s", _count, pdf.Data()), "", *mass, lambda);
 
-	const double nbkgPartInit = std::max(1.0, 0.05 * ds->sumEntries());
-	RooRealVar nbkg_part_r(Form("nbkg_part_r%d_%s", _count, pdf.Data()), "",
-						 nbkgPartInit, 0.0, ds->sumEntries());
-	RooRealVar* m_nonprompt_scale = new RooRealVar(Form("m_nonprompt_scale%d_%s", _count, ""), "m_nonprompt_scale", 0.01, 0.001, 0.1);
+	// at least 25 partially reconstructed B (user, 2026-11-22): the free yield went to 0 in some bins and variations
+	const double nbkgPartInit = std::max(25.0, 0.05 * ds->sumEntries());
+	RooRealVar nbkg_part_r(Form("nbkg_part_r%d_%s", _count, pdf.Data()), "", nbkgPartInit, 25.0, ds->sumEntries());
+	// edge width at least 15 MeV (user, 2026-11-22): a smooth partially reconstructed B, not the step the free fit took
+	RooRealVar* m_nonprompt_scale = new RooRealVar(Form("m_nonprompt_scale%d_%s", _count, ""), "m_nonprompt_scale", 0.02, 0.015, 0.1);
 	RooRealVar* m_nonprompt_shift = new RooRealVar(Form("m_nonprompt_shift%d_%s", _count, ""), "m_nonprompt_shift", 5.15, 5.1, 5.2);
 	RooGenericPdf* erfc = new RooGenericPdf(Form("erfc%d", _count), "0.5*TMath::Erfc((@0-@2)/@1)", RooArgList(*mass, *m_nonprompt_scale, *m_nonprompt_shift));
 
@@ -154,23 +191,17 @@ RooFitResult *fit(TString system, TString variation, TString pdf, TString tree, 
 		if ((variation == "" && pdf == "") || variation == "signal") model = new RooAddPdf(Form("model%d_%s", _count, pdf.Data()), "", RooArgList(*sig, bkg_2nd), RooArgList(nsig, nbkg));
 		if (variation == "background" && pdf == "3rd") model = new RooAddPdf(Form("model%d_%s", _count, pdf.Data()), "", RooArgList(*sig, bkg_3rd), RooArgList(nsig, nbkg));
 	}
-	if (tree == "ntphi") {
-		if ((variation == "" && pdf == "") || variation == "signal") model = new RooAddPdf(Form("model%d_%s", _count, pdf.Data()), "", RooArgList(*sig, bkg_3rd), RooArgList(nsig, nbkg));
+	// B mesons, every system: exponential nominal background, 2nd-order Chebychev variation (as roofitCombined.h)
+	if (tree == "ntphi" || tree == "ntKstar") {
+		if ((variation == "" && pdf == "") || variation == "signal") model = new RooAddPdf(Form("model%d_%s", _count, pdf.Data()), "", RooArgList(*sig, bkg), RooArgList(nsig, nbkg));
 		if (variation == "background" && pdf == "2nd") model = new RooAddPdf(Form("model%d_%s", _count, pdf.Data()), "", RooArgList(*sig, bkg_2nd), RooArgList(nsig, nbkg));
-		if (variation == "background" && pdf == "4th") model = new RooAddPdf(Form("model%d_%s", _count, pdf.Data()), "", RooArgList(*sig, bkg_4th), RooArgList(nsig, nbkg));
-	}
-	if (tree == "ntKstar") {
-		if ((variation == "" && pdf == "") || variation == "signal") model = new RooAddPdf(Form("model%d_%s", _count, pdf.Data()), "", RooArgList(*sig, bkg_3rd), RooArgList(nsig, nbkg));
-		if (variation == "background" && pdf == "2nd") model = new RooAddPdf(Form("model%d_%s", _count, pdf.Data()), "", RooArgList(*sig, bkg_2nd), RooArgList(nsig, nbkg));
-		if (variation == "background" && pdf == "3rd") model = new RooAddPdf(Form("model%d_%s", _count, pdf.Data()), "", RooArgList(*sig, bkg_3rd), RooArgList(nsig, nbkg));
 	}
 	if (tree == "ntKp") {
 		if ((variation == "" && pdf == "")) model = new RooAddPdf(Form("model%d_%s", _count, pdf.Data()), "", RooArgList(*sig, bkg, *erfc), RooArgList(nsig, nbkg, nbkg_part_r));
 		if (pdf == "mass_range") model = new RooAddPdf(Form("model%d_%s", _count, pdf.Data()), "", RooArgList(*sig, bkg), RooArgList(nsig, nbkg));
 		if (variation == "background" && pdf == "2nd") model = new RooAddPdf(Form("model%d_%s", _count, pdf.Data()), "", RooArgList(bkg_2nd, *sig, *erfc), RooArgList(nbkg, nsig, nbkg_part_r));
-		if (variation == "background" && pdf == "3rd") model = new RooAddPdf(Form("model%d_%s", _count, pdf.Data()), "", RooArgList(bkg_3rd, *sig, *erfc), RooArgList(nbkg, nsig, nbkg_part_r));
 		if (variation == "signal" && pdf == "1gauss") model = new RooAddPdf(Form("model%d_%s", _count, pdf.Data()), "", RooArgList(bkg, sig1, *erfc), RooArgList(nbkg, nsig, nbkg_part_r));
-		if (variation == "signal" && (pdf == "3gauss" || pdf == "fixed" || pdf == "gauss_cb")) model = new RooAddPdf(Form("model%d_%s", _count, pdf.Data()), "", RooArgList(*sig, bkg, *erfc), RooArgList(nsig, nbkg, nbkg_part_r));
+		if (variation == "signal" && (pdf == "3gauss" || pdf == "floating" || pdf == "gauss_cb")) model = new RooAddPdf(Form("model%d_%s", _count, pdf.Data()), "", RooArgList(*sig, bkg, *erfc), RooArgList(nsig, nbkg, nbkg_part_r));
 	}
 
 	scale->setConstant(false);
@@ -188,10 +219,16 @@ RooFitResult *fit(TString system, TString variation, TString pdf, TString tree, 
 		n.setConstant();
 		alpha.setConstant();
 	}
-	if (variation == "signal" && pdf == "fixed") mean.setConstant();
+	// the mean keeps the value of the MC fit in every case but the systematic variation "floating" (GetSignalSystematicModels)
+	if (pdf != "floating") mean.setConstant();
+	// B0: the WT shape of the WT MC
+	dmeanWT.setConstant();
+	sigmaWT1.setConstant();
+	sigmaWT2.setConstant();
+	sigWT1frac.setConstant();
 
 	TString fitRange = (pdf == "mass_range") ? "m_rangeB" : "all";
-	RooFitResult* fitResult = model->fitTo(*ds, Save(), Extended(kTRUE), Range(fitRange));
+	RooFitResult* fitResult = model->fitTo(*ds, Save(), Extended(kTRUE), Range(fitRange), EvalBackend("cpu"));
 	fitResult->Print("v");
 	w.import(*model);
 
@@ -232,20 +269,19 @@ RooFitResult *fit(TString system, TString variation, TString pdf, TString tree, 
 	p1->cd();
 	ds->plotOn(frame, Name(Form("ds_cut%d", _count)), Binning(NBIN), MarkerSize(0.5), MarkerStyle(8), MarkerColor(1), LineColor(1), LineWidth(1));
 	model->plotOn(frame, Name(Form("model%d_%s", _count, pdf.Data())), Range(fitRange), NormRange(fitRange), Precision(1e-6), DrawOption("L"), LineColor(2), LineWidth(1));
-	model->plotOn(frame, Name(Form("sig%d_%s", _count, pdf.Data())), Components(*sig), DrawOption("LF"), FillStyle(3002), FillColor(signalColor), LineStyle(7), LineColor(signalColor), LineWidth(1));
+	model->plotOn(frame, Name(Form("sig%d_%s", _count, pdf.Data())), Components(*sigRT), DrawOption("LF"), FillStyle(3002), FillColor(signalColor), LineStyle(7), LineColor(signalColor), LineWidth(1));
 	if (tree == "ntKp") model->plotOn(frame, RooFit::Name(Form("erfc%d_%s", _count, "")), Components(*erfc), Range(fitRange), NormRange(fitRange), LineColor(kGreen + 3), LineStyle(9), LineWidth(2), DrawOption("L"));
+	if (tree == "ntKstar") model->plotOn(frame, Name(Form("wt%d_%s", _count, pdf.Data())), Components(sigWT), DrawOption("LF"), FillStyle(3002), FillColor(kYellow + 1), LineStyle(7), LineColor(kYellow + 1), LineWidth(1));
 	model->plotOn(frame, Name(Form("bkg%d_%s", _count, pdf.Data())), Components(bkg), Range(fitRange), NormRange(fitRange), Precision(1e-6), DrawOption("L"), LineStyle(7), LineColor(4), LineWidth(1));
 	double chi2Ndf = frame->chiSquare(Form("model%d_%s", _count, pdf.Data()), Form("ds_cut%d", _count), fitResult->floatParsFinal().getSize());
 	if (!std::isfinite(chi2Ndf) || chi2Ndf < 0) chi2Ndf = -1.0;
 	RooRealVar chi2Var(Form("chi2_data_norm%d_%s", _count, pdf.Data()), "", chi2Ndf);
 	w.import(chi2Var);
-	model->paramOn(frame, Layout(0.18, 0.48, 0.78), Format("NEU", AutoPrecision(2)));
-	frame->getAttFill()->SetFillStyle(0);
-	frame->getAttLine()->SetLineWidth(0);
+	const double legBottom = 0.78 - 0.045 * ((tree == "ntKp" || tree == "ntKstar") ? 5 : 4);
+	FitColumns(frame, p1, model, Form("ds_cut%d", _count), legBottom, true, 0.47);
 	frame->Draw();
 
-	TLegend* leg = new TLegend(0.67, 0.60, 0.91, 0.90, NULL, "brNDC");
-	if (tree != "ntKp" && tree != "ntmix_X3872") leg = new TLegend(0.68, 0.66, 0.92, 0.90, NULL, "brNDC");
+	TLegend* leg = new TLegend(0.17, legBottom, 0.45, 0.78, NULL, "brNDC");
 	leg->SetBorderSize(0);
 	leg->SetFillStyle(0);
 	leg->SetTextSize(0.035);
@@ -264,7 +300,8 @@ RooFitResult *fit(TString system, TString variation, TString pdf, TString tree, 
 	} else if (tree == "ntphi") {
 		leg->AddEntry(frame->findObject(Form("sig%d_%s", _count, pdf.Data())), " B_{s}^{0} #rightarrow J/#psi K^{+}K^{-}", "f");
 	} else if (tree == "ntKstar") {
-		leg->AddEntry(frame->findObject(Form("sig%d_%s", _count, pdf.Data())), " B^{0} #rightarrow J/#psi K^{*}", "f");
+		leg->AddEntry(frame->findObject(Form("sig%d_%s", _count, pdf.Data())), " B^{0} #rightarrow J/#psi K^{*} (RT)", "f");
+		leg->AddEntry(frame->findObject(Form("wt%d_%s", _count, pdf.Data())), " B^{0}, K#leftrightarrow#pi swap (WT)", "f");
 	}
 	leg->Draw();
 

@@ -44,7 +44,7 @@ for m in "${METHODS[@]}"; do
 done
 
 # The check writes ml_settings.h for TMVA and prints "BEST <method> <summary>" for the NN and XGB
-# summaries to train from.
+# summaries to train from, and the signal kind and pre-cut of the case (the Punzi inputs).
 CHECK=$(
   source "$VIEW/setup.sh" >/dev/null 2>&1
   CASE=$CASE FOM=$FOM METHODS="${METHODS[*]}" python - <<'PY' | tee /dev/stderr
@@ -118,6 +118,9 @@ if "tmva" in methods:
         print("  tmva %d results, %d of %d points pass the overtraining test, best validation %s %.5f "
               "(validation AUC %.4f) in %s" % ((len(files), n_passed, n_points, fom) + best))
 
+print("SIGNAL_KIND " + c["inputs"]["signal"]["kind"])
+print("PRE_CUT " + c["pre_cut"])
+
 if problems:
     print("\nThe scan results do not match the current settings:")
     for p in problems[:10]: print("  " + p)
@@ -161,11 +164,14 @@ for m in "${METHODS[@]}"; do
 done
 echo
 echo "Next: score the samples (into selectionER/scored_samples/$CASE/), then optimize the threshold on them:"
+SIGNAL_KIND=$(echo "$CHECK" | sed -n "s/^SIGNAL_KIND //p")
+PRE_CUT=$(echo "$CHECK" | sed -n "s/^PRE_CUT //p")
 for m in "${METHODS[@]}"; do
   case $m in
     nn)   echo "  (cd $ML/methods/ML_pytorch && ./run_nn_batch.sh NN_apply.py --case $CASE --fom $FOM --kind all)" ;;
     xgb)  echo "  (cd $ML/methods/ML_xgboost && source $VIEW/setup.sh && python XGB_apply.py --case $CASE --fom $FOM --kind all)" ;;
     tmva) echo "  (cd $ML/methods/ML_tmva && root -l -b -q 'TMVA_apply.C(\"$CASE\",\"$FOM\",\"all\")')" ;;
   esac
-  echo "  (cd $(dirname "$ML") && root -l -b -q 'optimalCUT_X_punzi.C(\"$CASE\",\"$m\",\"$FOM\")')"
+  SCORED="$(dirname "$ML")/scored_samples/$CASE/flat_${TREE}_${YEAR}_${m}_${FOM}_scored"
+  echo "  (cd $(dirname "$ML") && root -l -b -q 'optimalCUT_X_punzi.C(\"$CASE\",\"${SCORED}_DATA.root\",\"${SCORED}_${SIGNAL_KIND}.root\",\"$PRE_CUT\",\"${m}_${FOM}\")')"
 done

@@ -68,8 +68,7 @@ std::vector<ScoredEvent> ReadScoredEvents(TTree *tree, const std::vector<TString
 std::pair<std::vector<ScoredEvent>, std::vector<ScoredEvent>> SplitValidationTest(
    const std::vector<ScoredEvent> &events)
 {
-   const double validationShare =
-      MLTMVA::VALIDATION_FRACTION / (MLTMVA::VALIDATION_FRACTION + MLTMVA::TEST_FRACTION);
+   const double validationShare = MLTMVA::VALIDATION_FRACTION / (MLTMVA::VALIDATION_FRACTION + MLTMVA::TEST_FRACTION);
    TRandom3 random(42);
    std::pair<std::vector<ScoredEvent>, std::vector<ScoredEvent>> parts;
    for (const auto &event : events)
@@ -153,9 +152,7 @@ double WeightedKS(const std::vector<ScoredEvent> &first, const std::vector<Score
    double cumulativeB = 0.0;
    double distance = 0.0;
    while (ia < a.size() || ib < b.size()) {
-      const double value = ib == b.size() || (ia < a.size() && a[ia].first <= b[ib].first)
-                            ? a[ia].first
-                            : b[ib].first;
+      const double value = ib == b.size() || (ia < a.size() && a[ia].first <= b[ib].first) ? a[ia].first : b[ib].first;
       while (ia < a.size() && a[ia].first <= value) cumulativeA += a[ia++].second / sumA;
       while (ib < b.size() && b[ib].first <= value) cumulativeB += b[ib++].second / sumB;
       distance = std::max(distance, std::abs(cumulativeA - cumulativeB));

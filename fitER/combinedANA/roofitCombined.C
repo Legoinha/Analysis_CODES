@@ -1,12 +1,17 @@
 #include "roofitCombined.h"
 
 // Simultaneous fit of the PbPb years of one tree (ntmix_X3872, ntmix_PSI2S, ntKp, ntphi, ntKstar), bin by bin in
-// VAR. Every parameter is common to all years except the yields: the MC signal shape (from the MC of all years, then
-// locked), the peak position and the data/MC resolution scale, the background shapes (combinatorial and, for ntKp,
-// the partially reconstructed B). The single-year fit (../roofitB.C) stays the fit of ppRef and the check of each year.
+// VAR. Common to all years are the signal mean and, for ntKp, the shape of the partially reconstructed B (erfc); every
+// other parameter belongs to its year: the yields (the partially reconstructed B one too), the MC signal shape (from
+// the MC of the year, then locked), the data/MC width scale and the combinatorial background shape. The single-year
+// fit (../roofitB.C) stays the fit of ppRef and the check of each year.
 //
-// Inputs, per year: the scored DATA and MC samples of selectionER (scored_samples/<tree>/<year>/) and the score
-// threshold. The selection of a year is the pre-cut and score branch of its scored DATA metadata plus the threshold.
+// MCWEIGHT: the MC weight, pThatreweight or pThatreweight times an event weight (pThatXncoll, pThatXmult) read from the
+// weights file of the tree and year (flatER/EventWeight.h); recorded in the metadata (mcWeight), from where validation
+// and Acc x Eff take it.
+//
+// Inputs, per year: the scored DATA and MC files, wherever they are, and the full selection of the year (SELECTIONS:
+// pre-cut and score cut, one threshold or one per pT region, "(...) && ((Bpt < 25 && Prediction > 0.84) || (...))").
 //
 // Products, in the folders of roofitB.C (doCombinedRoofit.sh, README.md). Every year gets the files of a single-year
 // fit, under the same names, replacing the ones there:
@@ -17,22 +22,26 @@
 //   fitER/ROOTfiles/<COMBO>/         the simultaneous workspace, the yields of every year and their sum
 //   fitER/results/<COMBO>/           the add-up plots (<TREE>/<VAR>/: data and fits of all years summed), Graphs/
 // COMBO is the years joined by "_" (PbPb23_PbPb24).
-void roofitCombined(TString TREE = "ntKp", int FULL = 1,
-                    std::vector<TString> YEARS = {}, std::vector<TString> INPUTDATA = {}, std::vector<TString> INPUTMC = {},
-                    std::vector<double> THRESHOLDS = {}, TString VAR = "Bpt", std::vector<double> VAR_BINS = {},
-                    int SYST = 0)
+void roofitCombined(TString TREE, int FULL, std::vector<TString> YEARS, std::vector<TString> INPUTDATA,
+                    std::vector<TString> INPUTMC, std::vector<TString> SELECTIONS, TString VAR, std::vector<double> VAR_BINS,
+                    int SYST, TString MCWEIGHT)
 {
 	const int nYears = YEARS.size();
 	const int nBins = VAR_BINS.size() - 1;
-	TString combo = YEARS[0], comboLabel = YEARS[0] + "'", yearList = YEARS[0];
+	TString combo = YEARS[0], yearList = YEARS[0];
+	double comboLumi = LUMI.at(YEARS[0]);
 	for (int y = 1; y < nYears; ++y) {
 		combo += "_" + YEARS[y];
-		comboLabel += " + " + YEARS[y] + "'";
 		yearList += "," + YEARS[y];
+		comboLumi += LUMI.at(YEARS[y]);
 	}
 
+	const TreeSetup& setup = GetTreeSetup(TREE);
+	const TString shared = setup.partialReco
+		? "the signal mean and the shape of the partially reconstructed B (m_nonprompt_scale, m_nonprompt_shift)"
+		: "the signal mean";
 	cout << endl << "Combined fit of " << TREE << " in " << VAR << " (" << nBins << " bins), years " << yearList
-	     << ", every parameter but the yields common to all years" << endl;
+	     << ", common to all years: " << shared << endl;
 
 	// The folders of roofitB.C, from fitER/combinedANA
 	const TString comboRoot = "../ROOTfiles/" + combo;
@@ -49,7 +58,6 @@ void roofitCombined(TString TREE = "ntKp", int FULL = 1,
 	}
 
 	// VARIABLES (ranges of roofitB.C)
-	const TreeSetup& setup = GetTreeSetup(TREE);
 	const double massMin = setup.massMin, massMax = setup.massMax;
 	const int nMassBins = setup.nMassBins;
 	RooRealVar* mass = new RooRealVar("Bmass", "Bmass", massMin, massMax);
@@ -59,23 +67,21 @@ void roofitCombined(TString TREE = "ntKp", int FULL = 1,
 	RooRealVar* rapidity = new RooRealVar("By", "By", -2.4, 2.4);
 	RooRealVar* nChargedTracks = new RooRealVar("nChargedTracks", "nChargedTracks", 0, 2000000000);
 	RooRealVar* centBin = new RooRealVar("CentBin", "CentBin", 0, 100);
-	RooRealVar* pThatWeight = new RooRealVar("pThatreweight", "pThatreweight", 0, 1.0e12);
+	RooRealVar* mcWeight = new RooRealVar("mcWeight", "mcWeight", 0, 1.0e12);
+	RooRealVar* bgen = new RooRealVar("Bgen", "Bgen", 0, 1.0e6);   // MC truth code: 41000 is the B0 wrong tag
 	RooArgSet dataVars(*mass, *pt, *rapidity, *nChargedTracks, *centBin);
 	RooArgSet mcVars(dataVars);
-	mcVars.add(*pThatWeight);
+	mcVars.add(*mcWeight);
+	mcVars.add(*bgen);
 	RooCategory* cat = new RooCategory("year", "year");
 	for (const TString& year : YEARS) cat->defineType(year.Data());
 
-	// DATA and MC SAMPLES of every year, with the selection of the year's scored samples
-	std::vector<TString> cuts(nYears);
+	// DATA and MC SAMPLES of every year, with its selection
 	std::vector<RooDataSet*> data(nYears), mc(nYears);
 	for (int y = 0; y < nYears; ++y) {
-		TFile* scored = TFile::Open(INPUTDATA[y]);
-		cuts[y] = Form("(%s) && (%s > %g)", scored->Get<TObjString>("metadata/pre_cut")->GetString().Data(),
-		               scored->Get<TObjString>("metadata/score_branch")->GetString().Data(), THRESHOLDS[y]);
-		scored->Close();
-		data[y] = ReadSample(INPUTDATA[y], setup.dataTree, cuts[y], dataVars, "data_" + YEARS[y], massMin, massMax);
-		mc[y] = ReadSample(INPUTMC[y], TREE, cuts[y], mcVars, "mc_" + YEARS[y], massMin, massMax);
+		data[y] = ReadSample(INPUTDATA[y], setup.dataTree, SELECTIONS[y], dataVars, "data_" + YEARS[y], massMin, massMax,
+		                     MCWEIGHT, YEARS[y]);
+		mc[y] = ReadSample(INPUTMC[y], TREE, SELECTIONS[y], mcVars, "mc_" + YEARS[y], massMin, massMax, MCWEIGHT, YEARS[y]);
 	}
 
 	// Per-year export workspaces (the contract of roofitB.C) and the combined workspace
@@ -123,7 +129,7 @@ void roofitCombined(TString TREE = "ntKp", int FULL = 1,
 			cout << YEARS[y] << " bin " << bin << ": " << dataBin[y]->numEntries() << " DATA, " << mcBin[y]->numEntries() << " MC entries" << endl;
 		}
 		RooDataSet* combData = new RooDataSet(Form("combData%d", bin), "", dataVars, Index(*cat), Import(dataMap));
-		RooDataSet* combMC = new RooDataSet(Form("combMC%d", bin), "", mcVars, Index(*cat), Import(mcMap), WeightVar(*pThatWeight));
+		RooDataSet* combMC = new RooDataSet(Form("combMC%d", bin), "", mcVars, Index(*cat), Import(mcMap), WeightVar(*mcWeight));
 
 		double sumVar = 0.0;
 		for (int e = 0; e < combData->numEntries(); ++e) sumVar += std::abs(combData->get(e)->getRealValue(VAR));
@@ -137,7 +143,10 @@ void roofitCombined(TString TREE = "ntKp", int FULL = 1,
 		const RooArgList& floating = nominal.result->floatParsFinal();
 		////////// FITFITFITFITFITFITFITFITFITFITFITFIT //////////
 
-		// Per year: export (the products of roofitB.C), plots, fit info
+		// Per year: export (the products of roofitB.C), plots, fit info; the chi2 of the combined fit adds up the chi2 of
+		// every year (combChi2 over combChi2Bins bins)
+		double combChi2 = 0.0;
+		int combChi2Bins = 0;
 		for (int y = 0; y < nYears; ++y) {
 			const YearModel& m = nominal.years[y];
 			YearModel exportMC = ExportYearModel(TREE, bin, "", "", m, *nominal.mcValues, mass, dataBin[y], mcBin[y]);
@@ -145,6 +154,12 @@ void roofitCombined(TString TREE = "ntKp", int FULL = 1,
 			DrawMCFit(cMC, TREE, mass, mcBin[y], exportMC, nMassBins);
 			cMC->SaveAs(Form("../results/%s/%s/%s/mc_%s_%s_%s.pdf", YEARS[y].Data(), TREE.Data(), VAR.Data(), YEARS[y].Data(),
 			                 binTag.Data(), TREE.Data()));
+			if (setup.wrongTag) {
+				TCanvas* cMCWT = new TCanvas(Form("cMCWT%d_%s", bin, YEARS[y].Data()), "", 700, 700);
+				DrawMCFit(cMCWT, TREE, mass, mcBin[y], exportMC, nMassBins, true);
+				cMCWT->SaveAs(Form("../results/%s/%s/%s/mc_%s_%s_WT_%s.pdf", YEARS[y].Data(), TREE.Data(), VAR.Data(), YEARS[y].Data(),
+				                   binTag.Data(), TREE.Data()));
+			}
 			wsYearMC[y]->import(*mcBin[y]);
 			wsYearMC[y]->import(*exportMC.modelMC, RecycleConflictNodes());
 			std::unique_ptr<RooArgSet> mcPars(exportMC.modelMC->getParameters(*mcBin[y]));
@@ -164,10 +179,14 @@ void roofitCombined(TString TREE = "ntKp", int FULL = 1,
 			int nFloat = 0;
 			for (RooAbsArg* p : *yearPars) nFloat += !static_cast<RooRealVar*>(p)->isConstant();
 			TCanvas* c = new TCanvas(Form("c%d_%s", bin, YEARS[y].Data()), "", 700, 700);
-			RooArgSet erfc;
+			RooArgSet erfc, wt;
 			if (exported.erfc) erfc.add(*exported.erfc);
-			chi2[y][i] = DrawDataFit(c, TREE, mass, dataBin[y], exported.model, RooArgSet(*exported.sig), RooArgSet(*exported.bkg), erfc,
-			                         nFloat, nMassBins);
+			if (exported.sigWT) wt.add(*exported.sigWT);
+			const FitChi2 yearChi2 = DrawDataFit(c, TREE, mass, dataBin[y], exported.model, RooArgSet(*exported.sigRT),
+			                                     RooArgSet(*exported.bkg), erfc, wt, nFloat, nMassBins);
+			chi2[y][i] = yearChi2.perNdf;
+			combChi2 += yearChi2.sum;
+			combChi2Bins += yearChi2.nBins;
 			RooRealVar chi2Var(Form("chi2_data_norm%d_", bin), "", chi2[y][i]);
 			wsYear[y]->import(chi2Var);
 
@@ -188,7 +207,7 @@ void roofitCombined(TString TREE = "ntKp", int FULL = 1,
 				signif[y][i] = GetSignificance(wsYear[y], bin, mass, 2.0);
 				significance = Form("S = %.2f", signif[y][i]);
 			}
-			DrawFitLabels(TREE, VAR, low, high, chi2[y][i], yield[y][i], yieldErr[y][i], "", significance);
+			DrawFitLabels(TREE, VAR, low, high, LUMI.at(YEARS[y]), chi2[y][i], yield[y][i], yieldErr[y][i], "", significance);
 			DrawCmsHeader(c, YEARS[y]);
 			c->SaveAs(Form("../results/%s/%s/%s/data_%s_%s_%s.pdf", YEARS[y].Data(), TREE.Data(), VAR.Data(), YEARS[y].Data(),
 			               binTag.Data(), TREE.Data()));
@@ -220,7 +239,7 @@ void roofitCombined(TString TREE = "ntKp", int FULL = 1,
 				m.nsig->setVal(0.0);
 				m.nsig->setConstant(true);
 			}
-			RooFitResult* noSignal = nominal.sim->fitTo(*combData, Save(), Extended(true), Range("all"), PrintLevel(-1));
+			RooFitResult* noSignal = nominal.sim->fitTo(*combData, Save(), Extended(true), Range("all"), PrintLevel(-1), EvalBackend("cpu"));
 			const double q0 = std::max(0.0, 2.0 * (noSignal->minNll() - nominal.result->minNll()));
 			double pValue = 0.0;
 			for (int j = 1; j <= nYears; ++j) pValue += TMath::Binomial(nYears, j) / std::pow(2.0, nYears) * TMath::Prob(q0, j);
@@ -242,15 +261,17 @@ void roofitCombined(TString TREE = "ntKp", int FULL = 1,
 			if (m.erfc) backgrounds.add(*m.erfc);
 		}
 		TCanvas* cSum = new TCanvas(Form("cSum%d", bin), "", 700, 700);
-		sumChi2[i] = DrawAddUpFit(cSum, TREE, mass, combData, yearModels, yearSignals, backgrounds, YEARS, floating.getSize(), nMassBins);
-		DrawFitLabels(TREE, VAR, low, high, sumChi2[i], sumYield[i], sumYieldErr[i], "", combSignificance);
+		// chi2/ndf of the combined fit: the chi2 of all years over their bins less the floating parameters of the combined fit
+		sumChi2[i] = combChi2 / (combChi2Bins - floating.getSize());
+		DrawAddUpFit(cSum, TREE, mass, combData, yearModels, yearSignals, backgrounds, YEARS, nMassBins);
+		DrawFitLabels(TREE, VAR, low, high, comboLumi, sumChi2[i], sumYield[i], sumYieldErr[i], "", combSignificance);
 		DrawCmsHeader(cSum, "");
 		TLatex header;
 		header.SetNDC();
 		header.SetTextFont(42);
 		header.SetTextSize(0.030);
 		header.SetTextAlign(31);
-		header.DrawLatex(1.06 - cSum->GetRightMargin(), 1.0 - 0.7 * cSum->GetTopMargin(), comboLabel + " #sqrt{s_{NN}}=5.36 TeV");
+		header.DrawLatex(1.06 - cSum->GetRightMargin(), 1.0 - 0.7 * cSum->GetTopMargin(), "run 3 PbPb #sqrt{s_{NN}}=5.36 TeV");
 		cSum->SaveAs(Form("%s/data_%s_%s_%s.pdf", comboPlots.Data(), combo.Data(), binTag.Data(), TREE.Data()));
 
 		// Fit-model variations: the whole combined fit again with the variation in every year
@@ -267,7 +288,7 @@ void roofitCombined(TString TREE = "ntKp", int FULL = 1,
 					CombinedFit f = FitCombined(TREE, bin, sigCode, bkgCode, YEARS, mass, cat, dataBin, mcBin, combData, combMC);
 					for (int y = 0; y < nYears; ++y) {
 						const YearModel& m = f.years[y];
-						if (isSignal && v.code != "fixed") {
+						if (isSignal && v.code != "floating") {
 							YearModel exportMC = ExportYearModel(TREE, bin, sigCode, bkgCode, m, *f.mcValues, mass, dataBin[y], mcBin[y]);
 							TCanvas* cMC = new TCanvas(Form("cMC%d_%s_%s", bin, v.code.c_str(), YEARS[y].Data()), "", 700, 700);
 							DrawMCFit(cMC, TREE, mass, mcBin[y], exportMC, nMassBins);
@@ -279,11 +300,12 @@ void roofitCombined(TString TREE = "ntKp", int FULL = 1,
 						int nFloat = 0;
 						for (RooAbsArg* p : *yearPars) nFloat += !static_cast<RooRealVar*>(p)->isConstant();
 						TCanvas* c = new TCanvas(Form("c%d_%s_%s", bin, v.code.c_str(), YEARS[y].Data()), "", 700, 700);
-						RooArgSet erfc;
+						RooArgSet erfc, wt;
 						if (exported.erfc) erfc.add(*exported.erfc);
-						const double chi2Variation = DrawDataFit(c, TREE, mass, dataBin[y], exported.model, RooArgSet(*exported.sig),
-						                                         RooArgSet(*exported.bkg), erfc, nFloat, nMassBins);
-						DrawFitLabels(TREE, VAR, low, high, chi2Variation, m.nsig->getVal(), m.nsig->getError(), v.label, "");
+						if (exported.sigWT) wt.add(*exported.sigWT);
+						const double chi2Variation = DrawDataFit(c, TREE, mass, dataBin[y], exported.model, RooArgSet(*exported.sigRT),
+						                                         RooArgSet(*exported.bkg), erfc, wt, nFloat, nMassBins).perNdf;
+						DrawFitLabels(TREE, VAR, low, high, LUMI.at(YEARS[y]), chi2Variation, m.nsig->getVal(), m.nsig->getError(), v.label, "");
 						DrawCmsHeader(c, YEARS[y]);
 						c->SaveAs(Form("../results/%s/%s/%s/data_%s_%s_%s_%s.pdf", YEARS[y].Data(), TREE.Data(), VAR.Data(), YEARS[y].Data(),
 						               binTag.Data(), v.code.c_str(), TREE.Data()));
@@ -307,17 +329,16 @@ void roofitCombined(TString TREE = "ntKp", int FULL = 1,
 	                                       : Form("%s/combinedFitResults_%s_%s_%s.root", comboRoot.Data(), TREE.Data(), VAR.Data(), combo.Data());
 	auto writeYearMetadata = [&](TFile* f, int y, const TString& fitMode, const TString& fitRole) {
 		f->cd();
-		WriteFitMetadata(f, TREE, VAR, YEARS[y], cuts[y], VAR_BINS, massMin, massMax, nMassBins);
+		WriteFitMetadata(f, TREE, VAR, YEARS[y], SELECTIONS[y], VAR_BINS, massMin, massMax, nMassBins);
 		TObjString(INPUTMC[y]).Write("inputMC");
 		TObjString(INPUTDATA[y]).Write("inputData");
-		TObjString("pThatreweight").Write("mcWeight");
+		TObjString(MCWEIGHT).Write("mcWeight");
 		TObjString(fitMode).Write("fitMode");
 		TObjString(fitRole).Write("fitRole");
 		TObjString("combined").Write("fitStrategy");
 		TObjString(yearList).Write("combinedYears");
-		TObjString("all but the yields").Write("sharedParameters");
+		TObjString(shared).Write("sharedParameters");
 		TObjString(combinedFile).Write("combinedFile");
-		TParameter<double>("scoreThreshold", THRESHOLDS[y]).Write("scoreThreshold");
 	};
 	for (int y = 0; y < nYears; ++y) {
 		const TString yearRoot = "../ROOTfiles/" + YEARS[y];
@@ -346,10 +367,10 @@ void roofitCombined(TString TREE = "ntKp", int FULL = 1,
 	hPtSum->Write();
 	WriteFitMetadata(outComb, TREE, VAR, combo, "per year: selectionCut_<year>", VAR_BINS, massMin, massMax, nMassBins);
 	TObjString(yearList).Write("combinedYears");
-	TObjString("all but the yields").Write("sharedParameters");
+	TObjString(shared).Write("sharedParameters");
 	TObjString(FULL == 1 ? "inclusive" : "binned").Write("fitMode");
 	for (int y = 0; y < nYears; ++y) {
-		TObjString(cuts[y]).Write("selectionCut_" + YEARS[y]);
+		TObjString(SELECTIONS[y]).Write("selectionCut_" + YEARS[y]);
 		TObjString(INPUTDATA[y]).Write("inputData_" + YEARS[y]);
 		TObjString(INPUTMC[y]).Write("inputMC_" + YEARS[y]);
 	}
@@ -357,18 +378,19 @@ void roofitCombined(TString TREE = "ntKp", int FULL = 1,
 
 	if (FULL == 1) return;
 
-	// Summary graphs: every year and their sum
-	std::vector<TString> labels = YEARS;
+	// Summary graphs: every year and their sum (chi2/ndf: every year and the combined fit)
+	std::vector<TString> labels = YEARS, chi2Labels = YEARS;
 	std::vector<std::vector<double>> zero(nYears + 1, std::vector<double>(nBins, 0.0));
 	std::vector<std::vector<double>> yields = yield, yieldErrs = yieldErr, chi2s = chi2;
 	labels.push_back("Sum");
+	chi2Labels.push_back("Combined fit");
 	yields.push_back(sumYield);
 	yieldErrs.push_back(sumYieldErr);
 	chi2s.push_back(sumChi2);
 	DrawBinGraphs(Form("%s/raw_yield_%s_%s_%s.pdf", comboGraphs.Data(), TREE.Data(), combo.Data(), VAR.Data()), FitVarLabel(VAR), "Y_{S}",
 	              xMean, xLow, xHigh, labels, yields, yieldErrs);
 	DrawBinGraphs(Form("%s/chi2_%s_%s_%s.pdf", comboGraphs.Data(), TREE.Data(), combo.Data(), VAR.Data()), FitVarLabel(VAR), "#chi^{2}/NDF",
-	              xMean, xLow, xHigh, labels, chi2s, zero);
+	              xMean, xLow, xHigh, chi2Labels, chi2s, zero);
 	DrawBinGraphs(Form("%s/resolution_%s_%s_%s.pdf", comboGraphs.Data(), TREE.Data(), combo.Data(), VAR.Data()), FitVarLabel(VAR), "Resolution [GeV/c^{2}]",
 	              xMean, xLow, xHigh, YEARS, resol, resolErr);
 	DrawBinGraphs(Form("%s/scale_variation_%s_%s_%s.pdf", comboGraphs.Data(), TREE.Data(), combo.Data(), VAR.Data()), FitVarLabel(VAR), "Scale factor",
@@ -389,8 +411,8 @@ void roofitCombined(TString TREE = "ntKp", int FULL = 1,
 	}
 	for (int y = 0; y < nYears; ++y) {
 		WriteSystematicsTablesDocument(Form("../results/%s/tables/systematics_tables_%s_%s_%s", YEARS[y].Data(), TREE.Data(), YEARS[y].Data(), VAR.Data()),
-		                               colSignal, colBack, colGeneral, labelsSignal, labelsBack, GetGeneralSystematicLabels(),
-		                               sigRel[y], backRel[y], BuildGeneralSystematicNumbers(general[y], stat[y]));
+		                               colSignal, colBack, colGeneral, labelsSignal, labelsBack, {"Background PDF", "Signal PDF", "Total Systematic"},
+		                               sigRel[y], backRel[y], general[y]);
 
 		TH1D hLeading("hLeadingTotalUncPercent", ";" + FitVarLabel(VAR) + ";Leading total uncertainty (%)", nBins, VAR_BINS.data());
 		hLeading.SetStats(0);

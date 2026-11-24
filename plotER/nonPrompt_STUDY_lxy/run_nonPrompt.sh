@@ -9,7 +9,7 @@ SYSTEMS="ppRef" ## just include other systems without commas : "ppRef PbPb23"
 for syst in $SYSTEMS; do
 
 	if [ $DOSHAPES -eq 1 ]; then
-	root -l -b -q "plot_nonPrompt_lxyShapes.C(\"$syst\")"
+	root -l -b -q "plot_nonPrompt_lxyShapes.C(\"$syst\", $(( 1 - DOFRACTION_BINNED )))"
 	fi
 
 	if [ $DOFRACTION_INCLUSIVE -eq 1 ]; then

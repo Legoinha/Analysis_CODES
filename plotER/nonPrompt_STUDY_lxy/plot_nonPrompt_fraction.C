@@ -40,14 +40,10 @@ void plot_nonPrompt_fraction(TString systemNAME = "ppRef", bool inclusiveOnly = 
 	std::vector<TString> blockName;
 	std::vector<TH1D*> effPsi, effX, fracPsi, fracX;
 
-	// PbPb23 prompt Bpt fits have one inclusive [15,50] bin; other systems retain
-	// their separate FULL prompt fit when the Bpt result is genuinely binned.
-	const TString promptPsiInclusive = s.system == "PbPb23"
-		? Form("%s/fitResults_ntmix_PSI2S_Bpt_%s.root", s.fitDir.Data(), s.system.Data())
-		: Form("%s/nominalFitModel_ntmix_PSI2S_%s.root", s.fitDir.Data(), s.system.Data());
-	const TString promptXInclusive = s.system == "PbPb23"
-		? Form("%s/fitResults_ntmix_X3872_Bpt_%s.root", s.fitDir.Data(), s.system.Data())
-		: Form("%s/nominalFitModel_ntmix_X3872_%s.root", s.fitDir.Data(), s.system.Data());
+	// the FULL prompt fit of the system: every system, ppRef and each PbPb year alike (the per-year file of the
+	// combined fit for a PbPb year)
+	const TString promptPsiInclusive = Form("%s/nominalFitModel_ntmix_PSI2S_%s.root", s.fitDir.Data(), s.system.Data());
+	const TString promptXInclusive = Form("%s/nominalFitModel_ntmix_X3872_%s.root", s.fitDir.Data(), s.system.Data());
 	TH1D* hPsiInclFitFull = LoadHpt(promptPsiInclusive, "hPsi2S_inclusiveFitYield_inclusive");
 	TH1D* hXInclFitFull   = LoadHpt(promptXInclusive, "hX3872_inclusiveFitYield_inclusive");
 	TH1D* hPsiBenrFitFull = LoadHpt(Form("%s/nominalFitModel_ntmix_PSI2S_%s_nonPrompt.root", s.fitDirNonPrompt.Data(), s.system.Data()), "hPsi2S_BenrichedFitYield_inclusive");
@@ -113,7 +109,7 @@ void plot_nonPrompt_fraction(TString systemNAME = "ppRef", bool inclusiveOnly = 
 	out << "Base cut: " << s.baseCut.Data() << "\n";
 	out << "lxy expression: " << s.lxyExpr.Data() << "\n";
 	out << "lxy cut [cm]: " << s.lxyCut << "\n";
-	out << "MC weight: pThatreweight\n";
+	out << "MC weight: " << s.mcWeight << "\n";
 
 	printf("\n[%s] data-driven nonprompt fractions\n", s.system.Data());
 	for (size_t b = 0; b < blockName.size(); ++b) {

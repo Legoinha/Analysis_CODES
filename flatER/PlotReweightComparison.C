@@ -18,9 +18,7 @@ struct SampleDescription {
     TString group;
 };
 
-SampleDescription DescribeSample(const TString &sourceTree,
-                                 const TString &particle,
-                                 const TString &promptness)
+SampleDescription DescribeSample(const TString &sourceTree, const TString &particle, const TString &promptness)
 {
     if (sourceTree == "ntmix") {
         TString particleTag = particle;

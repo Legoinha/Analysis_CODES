@@ -1,6 +1,7 @@
 #include "TFile.h"
 #include "TH1D.h"
 #include "TGraphErrors.h"
+#include "TLatex.h"
 #include "TCanvas.h"
 #include "TLegend.h"
 #include "TBox.h"
@@ -157,22 +158,21 @@ static TH1D* BuildComponentCorrectedRatio(TH1D* hInclusiveRatio, TH1D* hScale, T
     return hComponentRatio;
 }
 
-static void PrintRatioTable(const TString& label, TH1D* hRatio, TH1D* hRatioSyst,
-                            const TString& statLabel = "stat")
+static void PrintRatioTable(const TString& label, TH1D* hRatio, TH1D* hRatioSyst, const TString& statLabel = "stat")
 {
     std::cout << "[Ratio_CorrectedYields] " << label << std::endl;
     for (int i = 1; i <= hRatio->GetNbinsX(); ++i) {
         std::cout << "  bin " << i << " [" << hRatio->GetXaxis()->GetBinLowEdge(i)
                   << "," << hRatio->GetXaxis()->GetBinUpEdge(i) << ") = "
                   << hRatio->GetBinContent(i) << " +- " << hRatio->GetBinError(i)
-                  << " (" << statLabel << ") +- " << hRatioSyst->GetBinError(i)
-                  << " (ratio syst)" << std::endl;
+                  << " (" << statLabel << ") +- " << hRatioSyst->GetBinError(i) << " (ratio syst)" << std::endl;
     }
 }
 
 
 
-static void SaveNominalRatio(TH1D* hRatio, TH1D* hRatioSyst, TString outStem, TString system, std::vector<TH1D*> extraHists = std::vector<TH1D*>())
+static void SaveNominalRatio(TH1D* hRatio, TH1D* hRatioSyst, TString outStem, TString system, const TString& outputDir,
+                             std::vector<TH1D*> extraHists = std::vector<TH1D*>())
 {
     TCanvas* c = new TCanvas(Form("c_%s", hRatio->GetName()), "ratio", 700, 700);
     c->cd();
@@ -196,9 +196,9 @@ static void SaveNominalRatio(TH1D* hRatio, TH1D* hRatioSyst, TString outStem, TS
     c->cd();
     DrawCmsHeader(c, system);
     c->Update();
-    c->SaveAs(Form("output_ntmix/%s.pdf", outStem.Data()));
+    c->SaveAs(Form("%s/%s.pdf", outputDir.Data(), outStem.Data()));
 
-    TFile* fout = new TFile(Form("output_ntmix/root_files/%s.root", outStem.Data()), "RECREATE");
+    TFile* fout = new TFile(Form("%s/root_files/%s.root", outputDir.Data(), outStem.Data()), "RECREATE");
     hRatio->Write("hRatio");
     hRatioSyst->Write("hRatioSyst");
     for (TH1D* h : extraHists) if (h) h->Write();
@@ -209,7 +209,7 @@ static void SaveNominalRatio(TH1D* hRatio, TH1D* hRatioSyst, TString outStem, TS
 
 static void SaveComponentRatios(TH1D* hPromptRatio, TH1D* hPromptRatioSyst,
                                 TH1D* hNonPromptRatio, TH1D* hNonPromptRatioSyst,
-                                TString outStem, TString system,
+                                TString outStem, TString system, const TString& outputDir,
                                 std::vector<TH1D*> extraHists = std::vector<TH1D*>())
 {
     TCanvas* c = new TCanvas(Form("c_%s", outStem.Data()), "component ratios", 700, 700);
@@ -261,9 +261,9 @@ static void SaveComponentRatios(TH1D* hPromptRatio, TH1D* hPromptRatioSyst,
     c->cd();
     DrawCmsHeader(c, system);
     c->Update();
-    c->SaveAs(Form("output_ntmix/%s.pdf", outStem.Data()));
+    c->SaveAs(Form("%s/%s.pdf", outputDir.Data(), outStem.Data()));
 
-    TFile* fout = new TFile(Form("output_ntmix/root_files/%s.root", outStem.Data()), "RECREATE");
+    TFile* fout = new TFile(Form("%s/root_files/%s.root", outputDir.Data(), outStem.Data()), "RECREATE");
     hPromptRatio->Write("hPromptRatio");
     hPromptRatioSyst->Write("hPromptRatioSyst");
     hNonPromptRatio->Write("hNonPromptRatio");
@@ -277,7 +277,7 @@ static void SaveComponentRatios(TH1D* hPromptRatio, TH1D* hPromptRatioSyst,
     delete c;
 }
 
-static void SaveRun1Comparison(TH1D* hNominal, TH1D* hNominalSyst, TString system, TString var)
+static void SaveRun1Comparison(TH1D* hNominal, TH1D* hNominalSyst, TString system, TString var, const TString& outputDir)
 {
     // Run1 CMS is a pp measurement: only overlay it on a pp result.
     if (!hNominal || var != "Bpt" || system != "ppRef") return;
@@ -364,7 +364,7 @@ static void SaveRun1Comparison(TH1D* hNominal, TH1D* hNominalSyst, TString syste
     c->cd();
     DrawCmsHeader(c, system);
     c->Update();
-    c->SaveAs(Form("output_ntmix/ntmix_X3872_OVER_ntmix_PSI2S_%s_%s_comparison_RUN1.pdf", system.Data(), var.Data()));
+    c->SaveAs(Form("%s/ntmix_X3872_OVER_ntmix_PSI2S_%s_%s_comparison_RUN1.pdf", outputDir.Data(), system.Data(), var.Data()));
 
     for (TBox* box : systBoxes) delete box;
     delete hFrame;
@@ -376,7 +376,8 @@ static void SaveRun1Comparison(TH1D* hNominal, TH1D* hNominalSyst, TString syste
     delete c;
 }
 
-static void SaveAtlasPromptComparison(TH1D* hPromptRatio, TH1D* hPromptRatioSyst, TString system, TString var)
+static void SaveAtlasPromptComparison(TH1D* hPromptRatio, TH1D* hPromptRatioSyst, TString system, TString var,
+                                      const TString& outputDir)
 {
     // ATLAS pp at 8 TeV: only overlay it on a pp result.
     if (!hPromptRatio || !hPromptRatioSyst || var != "Bpt" || system != "ppRef") return;
@@ -454,7 +455,8 @@ static void SaveAtlasPromptComparison(TH1D* hPromptRatio, TH1D* hPromptRatioSyst
     c->cd();
     DrawCmsHeader(c, system);
     c->Update();
-    c->SaveAs(Form("output_ntmix/ntmix_X3872_OVER_ntmix_PSI2S_%s_%s_comparison_ATLAS_prompt.pdf", system.Data(), var.Data()));
+    c->SaveAs(Form("%s/ntmix_X3872_OVER_ntmix_PSI2S_%s_%s_comparison_ATLAS_prompt.pdf", outputDir.Data(), system.Data(),
+                   var.Data()));
 
     for (TBox* box : atlasSystBoxes) delete box;
     delete hFrame;
@@ -463,6 +465,146 @@ static void SaveAtlasPromptComparison(TH1D* hPromptRatio, TH1D* hPromptRatioSyst
     delete leg;
     delete pad;
     delete c;
+}
+
+static void SaveLhcbComparisons(TH1D* hPromptRatio, TH1D* hPromptRatioSyst,
+                                TH1D* hNonPromptRatio, TH1D* hNonPromptRatioSyst,
+                                TString system, TString var, const TString& outputDir)
+{
+    // LHCb pp at 8 TeV vs VELO tracks: only overlay it on the pp multiplicity result. N_trk and N_tracks^VELO are
+    // drawn on the same axis without any conversion.
+    if (var != "nChargedTracks" || system != "ppRef") return;
+
+    // LHCb, PRL 126 (2021) 092001, Fig. 4 (LHCb-PAPER-2020-023 figures zip, CDS 2730453):
+    // sigma_X B(X->J/psi pi pi) / sigma_psi(2S) B(psi(2S)->J/psi pi pi), pp 8 TeV, 2<eta<4.5, pT>5 GeV, prompt and
+    // b decays. x = mean N_tracks^VELO of the signal in each bin (the figure draws the last two points shifted by
+    // -1.5 for prompt and +1.5 for b decays); uncorr = vertical bars (uncorrelated), corr = boxes (correlated between bins).
+    constexpr int nLhcb = 5;
+    double lhcbBins[]    = {0.0, 40.0, 60.0, 80.0, 100.0, 200.0};
+    double lhcbN[]       = {30.8, 50.3, 69.3, 88.8, 118.3};
+    double lhcbPromptR[] = {0.0916358, 0.0734887, 0.0643733, 0.0439398, 0.0512599};
+    double lhcbPromptUncorr[] = {0.00594127, 0.00473419, 0.00563091, 0.00763238, 0.0109104};
+    double lhcbPromptCorr[]   = {0.00359448, 0.00291431, 0.00257019, 0.00179524, 0.00210371};
+    double lhcbBR[]      = {0.0265459, 0.0316677, 0.0346934, 0.0443463, 0.0533022};
+    double lhcbBUncorr[] = {0.0132296, 0.00595951, 0.00706946, 0.0119505, 0.0158538};
+    double lhcbBCorr[]   = {0.00203169, 0.00238706, 0.00259032, 0.00322719, 0.00386698};
+    double zero[]        = {0.0, 0.0, 0.0, 0.0, 0.0};
+
+    // comover interaction model (Esposito et al., EPJC 81 (2021) 669), compact-tetraquark band as published for LHCb,
+    // prompt only. It exists only for LHCb conditions and is anchored to the lowest LHCb prompt point.
+    TFile fTheory("external/LHCb-PAPER-2020-023_Fig4_CIM.root", "READ");
+    TGraph* gTetraquark = fTheory.Get<TGraph>("gCIM_tetraquark");
+    gTetraquark->SetFillColorAlpha(kRed - 7, 0.45);
+    gTetraquark->SetLineColor(kRed - 7);
+
+    // _comparison_LHCb: our prompt and nonprompt ratios with the LHCb prompt and b-decay ones; _TH: the same plus the
+    // tetraquark band
+    for (int withTheory = 0; withTheory < 2; ++withTheory) {
+        const TString tag = withTheory ? "TH" : "comparison_LHCb";
+
+        TGraphErrors* gLhcbPrompt = new TGraphErrors(nLhcb, lhcbN, lhcbPromptR, zero, lhcbPromptUncorr);
+        gLhcbPrompt->SetLineColor(kRed + 1);
+        gLhcbPrompt->SetMarkerColor(kRed + 1);
+        gLhcbPrompt->SetMarkerStyle(20);
+        gLhcbPrompt->SetLineWidth(2);
+        TGraphErrors* gLhcbB = new TGraphErrors(nLhcb, lhcbN, lhcbBR, zero, lhcbBUncorr);
+        gLhcbB->SetLineColor(kOrange + 7);
+        gLhcbB->SetMarkerColor(kOrange + 7);
+        gLhcbB->SetMarkerStyle(25);
+        gLhcbB->SetLineWidth(2);
+
+        TH1D* hFrame = new TH1D(Form("hFrame_%s_%s", tag.Data(), system.Data()), ";N_{trk};", 1, 0.0, withTheory ? 220.0 : 200.0);
+        hFrame->SetDirectory(nullptr);
+        StyleRatio(hFrame, system);
+        hFrame->GetXaxis()->SetTitle("N_{trk}");
+        hFrame->GetYaxis()->SetTitle("X(3872) / #psi(2S)");
+
+        TCanvas* c = new TCanvas(Form("c_%s_%s", tag.Data(), system.Data()), tag, 700, 700);
+        c->cd();
+        TPad* pad = new TPad(Form("p_%s_%s", tag.Data(), system.Data()), tag, 0., 0., 1., 1.);
+        pad->SetBorderMode(1);
+        pad->SetFrameBorderMode(0);
+        pad->SetBorderSize(2);
+        pad->SetTopMargin(0.08);
+        pad->SetBottomMargin(0.16);
+        pad->SetLeftMargin(0.14);
+        pad->SetRightMargin(0.04);
+        pad->Draw();
+        pad->cd();
+        hFrame->Draw("AXIS");
+
+        if (withTheory) gTetraquark->Draw("F SAME");
+        std::vector<TBox*> lhcbBoxes;
+        for (int i = 0; i < nLhcb; ++i) {
+            TBox* boxPrompt = new TBox(lhcbBins[i], lhcbPromptR[i] - lhcbPromptCorr[i], lhcbBins[i + 1], lhcbPromptR[i] + lhcbPromptCorr[i]);
+            boxPrompt->SetFillColorAlpha(kRed - 9, 0.25);
+            boxPrompt->SetLineColor(kRed - 7);
+            TBox* boxB = new TBox(lhcbBins[i], lhcbBR[i] - lhcbBCorr[i], lhcbBins[i + 1], lhcbBR[i] + lhcbBCorr[i]);
+            boxB->SetFillColorAlpha(kOrange - 9, 0.35);
+            boxB->SetLineColor(kOrange - 3);
+            for (TBox* box : {boxPrompt, boxB}) {
+                box->SetLineWidth(1);
+                box->Draw("same");
+                lhcbBoxes.push_back(box);
+            }
+        }
+        DrawSystBoxes(hPromptRatioSyst);
+        DrawSystBoxes(hNonPromptRatioSyst, kAzure - 9, 0.22, kAzure - 6);
+        gLhcbPrompt->Draw("P SAME");
+        gLhcbB->Draw("P SAME");
+
+        TH1D* hPromptDraw = (TH1D*)hPromptRatio->Clone(Form("hPromptDraw_%s_%s", tag.Data(), system.Data()));
+        hPromptDraw->SetDirectory(nullptr);
+        hPromptDraw->SetLineColor(kBlack);
+        hPromptDraw->SetMarkerColor(kBlack);
+        hPromptDraw->SetMarkerStyle(20);
+        hPromptDraw->SetLineWidth(2);
+        hPromptDraw->Draw("E1 SAME");
+        TH1D* hNonPromptDraw = (TH1D*)hNonPromptRatio->Clone(Form("hNonPromptDraw_%s_%s", tag.Data(), system.Data()));
+        hNonPromptDraw->SetDirectory(nullptr);
+        hNonPromptDraw->SetLineColor(kAzure + 2);
+        hNonPromptDraw->SetMarkerColor(kAzure + 2);
+        hNonPromptDraw->SetMarkerStyle(24);
+        hNonPromptDraw->SetLineWidth(2);
+        hNonPromptDraw->Draw("E1 SAME");
+        hFrame->Draw("AXIS SAME");
+
+        TLegend* leg = new TLegend(0.46, 0.70, 0.94, 0.88);
+        leg->SetBorderSize(0);
+        leg->SetFillStyle(0);
+        leg->SetTextSize(0.028);
+        leg->SetTextFont(42);
+        leg->AddEntry(hPromptDraw, "CMS prompt, |y|<2.4", "lep");
+        leg->AddEntry(hNonPromptDraw, "CMS nonprompt, |y|<2.4", "lep");
+        leg->AddEntry(gLhcbPrompt, "LHCb prompt (8 TeV), 2<#eta<4.5", "lep");
+        leg->AddEntry(gLhcbB, "LHCb b decays (8 TeV), 2<#eta<4.5", "lep");
+        leg->Draw();
+        TLegend* legTheory = new TLegend(0.46, 0.64, 0.94, 0.69);
+        legTheory->SetBorderSize(0);
+        legTheory->SetFillStyle(0);
+        legTheory->SetTextSize(0.028);
+        legTheory->SetTextFont(42);
+        legTheory->AddEntry(gTetraquark, "Comover model: Tetraquark", "f");
+        if (withTheory) legTheory->Draw();
+        pad->RedrawAxis();
+        c->cd();
+        DrawCmsHeader(c, system);
+        c->Update();
+        c->SaveAs(Form("%s/ntmix_X3872_OVER_ntmix_PSI2S_%s_%s_%s.pdf", outputDir.Data(), system.Data(), var.Data(),
+                       tag.Data()));
+
+        for (TBox* box : lhcbBoxes) delete box;
+        delete hFrame;
+        delete hPromptDraw;
+        delete hNonPromptDraw;
+        delete gLhcbPrompt;
+        delete gLhcbB;
+        delete leg;
+        delete legTheory;
+        delete pad;
+        delete c;
+    }
+    fTheory.Close();
 }
 
 
@@ -483,26 +625,26 @@ static void SaveAtlasPromptComparison(TH1D* hPromptRatio, TH1D* hPromptRatioSyst
 // PROMPTINCLUSIVE = true reads the pT-inclusive prompt/nonprompt fractions
 // (plotER nonprompt run with inclusiveOnly) and broadcasts them over the ratio
 // bins. That is the mode to use while the binned nonprompt fits do not converge.
-void Ratio_CorrectedYields(
-    TString SYSTEM = "ppRef",
-    TString VAR = "Bpt",
-    bool PROMPTINCLUSIVE = false
- ) {
+// ACCEFF: the Acc x Eff maps of the corrected yields, "inclusive" (nominal) or "binned" (per event-variable bin; AccEffInput,
+// aux.h), outputs of a binned run in output_ntmix/binnedAccEff/.
+void Ratio_CorrectedYields(TString SYSTEM = "ppRef", TString VAR = "Bpt", bool PROMPTINCLUSIVE = false,
+                           TString ACCEFF = "inclusive") {
     if (VAR == "nMult") VAR = "nChargedTracks";
-    gSystem->mkdir("output_ntmix", true);
-    gSystem->mkdir("output_ntmix/root_files", true);
+    const AccEffInput accEff = GetAccEffInput(VAR, ACCEFF);
+    const TString outputDir = accEff.outputDir;
+    gSystem->mkdir(outputDir + "/root_files", true);
     gStyle->SetOptStat(0);
 
     std::cout << "[Ratio_CorrectedYields] Nominal X(3872)/#psi(2S), system = " << SYSTEM
               << ", variable = " << VAR
               << ", prompt fractions = " << (PROMPTINCLUSIVE ? "pT-inclusive" : VAR.Data())
-              << ", correction = sPlot + particle-specific raw map" << std::endl;
+              << ", correction = sPlot + particle-specific raw map (" << accEff.effDir << ")" << std::endl;
 
-    TH1D* hRatio = BuildNominalRatio(SYSTEM, VAR);
-    TH1D* hRatioSyst = BuildRatioSystematic(hRatio, SYSTEM, VAR);
+    TH1D* hRatio = BuildNominalRatio(SYSTEM, VAR, accEff);
+    TH1D* hRatioSyst = BuildRatioSystematic(hRatio, SYSTEM, VAR, accEff);
     const TString outStem = Form("ntmix_X3872_OVER_ntmix_PSI2S_%s_%s_Ratio", SYSTEM.Data(), VAR.Data());
-    SaveNominalRatio(hRatio, hRatioSyst, outStem, SYSTEM);
-    SaveRun1Comparison(hRatio, hRatioSyst, SYSTEM, VAR);
+    SaveNominalRatio(hRatio, hRatioSyst, outStem, SYSTEM, outputDir);
+    SaveRun1Comparison(hRatio, hRatioSyst, SYSTEM, VAR, outputDir);
 
     PrintRatioTable("Inclusive ratio", hRatio, hRatioSyst, "stat");
 
@@ -515,13 +657,13 @@ void Ratio_CorrectedYields(
             Form("hPromptRatioScaleFactor_%s_%s", SYSTEM.Data(), VAR.Data()),
             "f_{prompt}^{X(3872)} / f_{prompt}^{#psi(2S)}", VAR);
         TH1D* hPromptRatio = BuildPromptCorrectedRatio(hRatio, hPromptScale, SYSTEM, VAR);
-        TH1D* hPromptRatioSyst = BuildRatioSystematic(hPromptRatio, SYSTEM, VAR);
+        TH1D* hPromptRatioSyst = BuildRatioSystematic(hPromptRatio, SYSTEM, VAR, accEff);
         const TString promptStem = Form("ntmix_X3872_OVER_ntmix_PSI2S_%s_%s_prompt_Ratio", SYSTEM.Data(), VAR.Data());
-        SaveNominalRatio(hPromptRatio, hPromptRatioSyst, promptStem, SYSTEM,
+        SaveNominalRatio(hPromptRatio, hPromptRatioSyst, promptStem, SYSTEM, outputDir,
                          {xPrompt.hPrompt, xPrompt.hNonPromptFromData, xPrompt.hBenrichedNonPromptMC,
                           psiPrompt.hPrompt, psiPrompt.hNonPromptFromData, psiPrompt.hBenrichedNonPromptMC,
                           hPromptScale});
-        SaveAtlasPromptComparison(hPromptRatio, hPromptRatioSyst, SYSTEM, VAR);
+        SaveAtlasPromptComparison(hPromptRatio, hPromptRatioSyst, SYSTEM, VAR, outputDir);
         PrintRatioTable("Prompt ratio = inclusive ratio * f_prompt(X) / f_prompt(psi2S)",
                         hPromptRatio, hPromptRatioSyst, "stat + prompt-fraction stat");
 
@@ -533,19 +675,20 @@ void Ratio_CorrectedYields(
             hRatio, hNonPromptScale,
             Form("hNonPromptRatio_X3872_over_PSI2S_%s_%s", SYSTEM.Data(), VAR.Data()),
             "Nonprompt X(3872) / #psi(2S)", VAR);
-        TH1D* hNonPromptRatioSyst = BuildRatioSystematic(hNonPromptRatio, SYSTEM, VAR);
+        TH1D* hNonPromptRatioSyst = BuildRatioSystematic(hNonPromptRatio, SYSTEM, VAR, accEff);
         const TString nonPromptStem = Form("ntmix_X3872_OVER_ntmix_PSI2S_%s_%s_nonprompt_Ratio", SYSTEM.Data(), VAR.Data());
-        SaveNominalRatio(hNonPromptRatio, hNonPromptRatioSyst, nonPromptStem, SYSTEM,
+        SaveNominalRatio(hNonPromptRatio, hNonPromptRatioSyst, nonPromptStem, SYSTEM, outputDir,
                          {xPrompt.hPrompt, xPrompt.hNonPromptFromData, xPrompt.hBenrichedNonPromptMC,
                           psiPrompt.hPrompt, psiPrompt.hNonPromptFromData, psiPrompt.hBenrichedNonPromptMC,
                           hNonPromptScale});
-        PrintRatioTable("Nonprompt ratio = inclusive ratio * f_nonprompt(X) / f_nonprompt(psi2S) (standalone, no previous-measurement comparison)",
+        PrintRatioTable("Nonprompt ratio = inclusive ratio * f_nonprompt(X) / f_nonprompt(psi2S)",
                         hNonPromptRatio, hNonPromptRatioSyst, "stat + nonprompt-fraction stat");
+        SaveLhcbComparisons(hPromptRatio, hPromptRatioSyst, hNonPromptRatio, hNonPromptRatioSyst, SYSTEM, VAR, outputDir);
 
         const TString componentsStem = Form("ntmix_X3872_OVER_ntmix_PSI2S_%s_%s_components_Ratio", SYSTEM.Data(), VAR.Data());
         SaveComponentRatios(hPromptRatio, hPromptRatioSyst,
                             hNonPromptRatio, hNonPromptRatioSyst,
-                            componentsStem, SYSTEM,
+                            componentsStem, SYSTEM, outputDir,
                             {xPrompt.hPrompt, xPrompt.hNonPromptFromData, xPrompt.hBenrichedNonPromptMC,
                              psiPrompt.hPrompt, psiPrompt.hNonPromptFromData, psiPrompt.hBenrichedNonPromptMC,
                              hPromptScale, hNonPromptScale});
@@ -573,7 +716,7 @@ void Ratio_CorrectedYields(
     TString treenameD,
     TString SYSTEM,
     TString VAR,
-    bool PROMPTINCLUSIVE = false
-) {
-    Ratio_CorrectedYields(SYSTEM, VAR, PROMPTINCLUSIVE);
+    bool PROMPTINCLUSIVE = false,
+    TString ACCEFF = "inclusive") {
+    Ratio_CorrectedYields(SYSTEM, VAR, PROMPTINCLUSIVE, ACCEFF);
 }

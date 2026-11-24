@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 
+import numpy as np
 import optuna
 import xgboost as xgb
 
@@ -30,11 +31,17 @@ DEFAULT_SUMMARY_SUBDIR = "optuna_summaries"
 # =============================================================================
 
 def build_objective(data, features, fom, n_rounds, early_stopping, c):
-    train, validation, window_bkg = data["train"], data["validation"], data["window_background"]
+    # Model 0 of the folds: trained on folds 2-4, early stopping and FOM on fold 1 (ml_fom.fold_splits).
+    train, validation, _ = ml_fom.fold_splits(data["candidates"], 0)
+    window_bkg = data["window_background"]
     x_train, y_train, w_train = train["x"], train["y"], train["w"]
     x_val, y_val, w_val = validation["x"], validation["y"], validation["w"]
     dtrain = xgb.DMatrix(x_train, label=y_train, weight=w_train, feature_names=features)
     dval = xgb.DMatrix(x_val, label=y_val, weight=w_val, feature_names=features)
+    # The DATA of the validation fold, for the sculpting test of every trial (as NN_optuna.py).
+    validation_fold = data["data"]["fold"] == 1
+    dsculpt = xgb.DMatrix(data["data"]["x"][validation_fold], feature_names=features)
+    sculpt_bmass = data["data"]["bmass"][validation_fold]
 
     def objective(trial):
         params = {
@@ -62,16 +69,20 @@ def build_objective(data, features, fom, n_rounds, early_stopping, c):
 
         best = model[: model.best_iteration + 1]
         result = ml_fom.evaluate(
-            (y_train, best.predict(dtrain), w_train, train["bmass"]),
-            (y_val, best.predict(dval), w_val, validation["bmass"]),
+            {**train, "score": best.predict(dtrain), "model": np.zeros(len(y_train))},
+            {**validation, "score": best.predict(dval), "model": np.zeros(len(y_val))},
             window_bkg,
             c,
         )
-        for name, value in result.items():
+        sculpting = ml_fom.sculpting(sculpt_bmass, best.predict(dsculpt), {"working_point": result["punzi_threshold"]}, c)["working_point"]
+        result["sculpting_pull"] = (sculpting["R_gap"] - 1.0) / sculpting["R_gap_error"]
+        result["sculpting_passed"] = bool(abs(result["sculpting_pull"]) <= settings.SCULPT_SIGMA
+                                          and abs(sculpting["R_gap"] - 1.0) <= settings.SCULPT_MAX_DEVIATION)
+        for name, value in {**result, "R_gap": sculpting["R_gap"], "R_gap_error": sculpting["R_gap_error"]}.items():
             trial.set_user_attr(name, value)
         trial.set_user_attr("best_iteration", int(model.best_iteration))
-        # Overtraining is a pass/fail requirement: a failed trial never becomes the best one.
-        if not result["passed"]:
+        # Overtraining and sculpting are pass/fail requirements: a failed trial never becomes the best one.
+        if not (result["passed"] and result["sculpting_passed"]):
             raise optuna.TrialPruned()
         return result[fom]
 
@@ -104,8 +115,11 @@ def build_summary(study, args, features, pre_cut, c):
         "trials": [{"number": t.number, "state": t.state.name, "value": t.value, "params": t.params,
                     "user_attrs": t.user_attrs} for t in study.trials],
         "n_rejected_overtraining": len(rejected),
+        "n_rejected_sculpting": len([t for t in study.trials if t.user_attrs.get("passed") is True
+                                     and t.user_attrs.get("sculpting_passed") is False]),
         "config": {
             "case": args.case,
+            "pt_range": c["pt_range"],
             "files": c["files"],
             "output_dir": f"xgb_outputs/{c['tree']}/{c['year']}_{args.fom}",
             "trees": {key: part["tree"] for key, part in c["inputs"].items()},
@@ -145,8 +159,7 @@ def save_summary(summary, c, summary_path=None):
 def parse_args():
     parser = argparse.ArgumentParser(description="Tune XGB_train.py hyperparameters with Optuna.")
     parser.add_argument("--case", choices=ml_samples.CASES, required=True, help="<tree>/<year>, e.g. ntKp/PbPb23.")
-    parser.add_argument("--fom", choices=ml_fom.FOMS, required=True,
-                        help="Validation figure of merit to maximize.")
+    parser.add_argument("--fom", choices=ml_fom.FOMS, required=True, help="Validation figure of merit to maximize.")
     parser.add_argument("--trials", type=int, default=DEFAULT_N_TRIALS)
     parser.add_argument("--max-signal", type=int, default=settings.MAX_SIGNAL)
     parser.add_argument("--max-background", type=int, default=settings.MAX_BACKGROUND)
@@ -154,12 +167,10 @@ def parse_args():
     parser.add_argument("--early-stopping", type=int, default=DEFAULT_EARLY_STOPPING)
     parser.add_argument("--seed", type=int, default=DEFAULT_RANDOM_STATE)
     parser.add_argument("--features", help="Comma-separated inputs (default: the production features of the tree).")
+    parser.add_argument("--pt-range", nargs=2, type=float, metavar=("LOW", "HIGH"),
+                        help="The model of one pT bin: only the candidates with LOW <= Bpt < HIGH.")
     parser.add_argument("--summary-path", help="Write the summary JSON here instead of the run output folder.")
-    parser.add_argument(
-        "--scan-tag",
-        default="",
-        help="Optional tag inserted into the summary JSON filename.",
-    )
+    parser.add_argument("--scan-tag", default="", help="Optional tag inserted into the summary JSON filename.")
     parser.add_argument(
         "--summary-subdir",
         default=DEFAULT_SUMMARY_SUBDIR,
@@ -174,7 +185,7 @@ def main():
     if batch_quiet:
         optuna.logging.set_verbosity(optuna.logging.WARNING)
 
-    c = ml_samples.case(args.case)
+    c = ml_samples.case(args.case, pt_range=args.pt_range)
     features = args.features.split(",") if args.features else c["features"]
     data = ml_samples.load_training_data(c, features, args.max_signal, args.max_background, DEFAULT_RANDOM_STATE)
     print("Pre-cut of the skims:", data["pre_cut"])
@@ -200,6 +211,7 @@ def main():
     print("Best validation AUC:", best["auc"], "train-validation AUC gap:", best["auc_gap"])
     print("Best KS p-values: signal", best["ks_signal_pvalue"], "background", best["ks_background_pvalue"])
     print("Trials rejected by the overtraining test:", summary["n_rejected_overtraining"], "of", summary["n_trials"])
+    print("Trials rejected by the sculpting test:", summary["n_rejected_sculpting"], "of", summary["n_trials"])
 
 
 # =============================================================================

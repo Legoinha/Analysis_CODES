@@ -18,7 +18,11 @@
 #include <TTree.h>
 
 
-// Everything that changes between ppRef and PbPb23 lives here and only here.
+// root -l -b -q 'plot_nonPrompt_lxyShapes.C("PbPb2325")'
+
+
+// Everything that changes between the systems lives here and only here: ppRef, the PbPb years (PbPb23, PbPb24,
+// PbPb25) and PbPb2325 (merged by luminosity). A system that is not listed has no samples and breaks at the first read.
 // The lxy cuts MUST stay identical to the ones in the fitER nonPrompt .sh files,
 // otherwise the MC efficiency and the B-enriched yields do not describe the same sample.
 struct NonPromptSetup {
@@ -28,6 +32,7 @@ struct NonPromptSetup {
 	TString nonPromptPsi;
 	TString nonPromptX;
 	TString baseCut;          // the complete rectangular selection, pT window included
+	TString mcWeight;         // the MC weight of the inclusive fit (its mcWeight), for every MC count
 	TString lxyExpr;          // displacement variable used to enrich the B component
 	TString lxyLabel;         // how that variable is written on the axes
 	double  lxyCut;           // [cm]  -> fitER/*doRoofit_nonPrompt.sh
@@ -51,35 +56,51 @@ inline NonPromptSetup NonPromptSetupFor(TString systemNAME)
 	s.lxyExpr         = "BLxy*(Bmass/Bpt)";
 	s.lxyLabel        = "l_{xy}";
 
-	if (systemNAME == "PbPb23") {
-		// the PbPb23 selection needs the XGBoost Score, so the scored samples are used
-		const TString dir = "/eos/home-l/leyao/pbpb_work/X_analysis/XGBoost/output/selected/X_pb23_v19_fid13_9v9_rw0_xgb_v1/root_scored";
-		s.promptPsi     = dir + "/flat_ntmix_PbPb23_MC_PSI2S.root";
-		s.promptX       = dir + "/flat_ntmix_PbPb23_MC_X3872.root";
-		s.nonPromptPsi  = dir + "/flat_ntmix_PbPb23_MC_PSI2S_nonPrompt.root";
-		s.nonPromptX    = dir + "/flat_ntmix_PbPb23_MC_X3872_nonPrompt.root";
-		s.lxyCut        = 0.005;
-		s.ptLabel       = "15 < p_{T} < 50 GeV";
-		s.lxyPromptMin     = -0.0055;
-		s.lxyPromptMax     = 0.0055;
+	if (systemNAME == "PbPb2325") {
+		// PbPb23-25 merged by luminosity; the selection needs the XGB Prediction, so the scored samples are used
+		// (selectionER ntmix/PbPb2325_pt10y24_q20, XGB fullPOOL/production)
+		const TString dir = "/eos/user/h/hmarques/Analysis_CODES/selectionER/scored_samples/ntmix/PbPb2325_pt10y24_q20/flat_ntmix_PbPb2325_pt10y24_q20_xgb_auc_scored";
+		s.promptPsi     = dir + "_MC_PSI2S.root";
+		s.promptX       = dir + "_MC_X3872.root";
+		s.nonPromptPsi  = dir + "_MC_PSI2S_NONPROMPT.root";
+		s.nonPromptX    = dir + "_MC_X3872_NONPROMPT.root";
+		s.lxyCut        = 0.01;   // user choice; the prompt share excluded and nonprompt share retained are on the lxy plots
+		s.ptLabel       = "10 < p_{T} < 50 GeV";
+		s.lxyPromptMin     = -0.05;
+		s.lxyPromptMax     = 0.05;
 		s.lxyNonPromptMin  = -0.02;
 		s.lxyNonPromptMax  = 0.5;
-	} else {
-		const TString dir = "/eos/user/h/hmarques/RUN3_Data_MC_sharing/X3872/ppRef24";
-		s.promptPsi     = dir + "/flat_ntmix_ppRef_MC_PSI2S.root";
-		s.promptX       = dir + "/flat_ntmix_ppRef_MC_X3872.root";
-		s.nonPromptPsi  = dir + "/flat_ntmix_ppRef_MC_PSI2S_nonPrompt.root";
-		s.nonPromptX    = dir + "/flat_ntmix_ppRef_MC_X3872_nonPrompt.root";
-		s.lxyCut        = 0.005;
+	} else if (systemNAME == "PbPb23" || systemNAME == "PbPb24" || systemNAME == "PbPb25") {
+		// one PbPb year: the NN production samples of the year (selectionER ntmix/<YEAR>_pt10y24_q20), the inputs of its
+		// combined fit (fitER/combinedANA/doCombinedRoofit.sh); the lxy settings of PbPb2325
+		const TString dir = Form("/eos/user/h/hmarques/Analysis_CODES/selectionER/scored_samples/ntmix/%s_pt10y24_q20/flat_ntmix_%s_pt10y24_q20_nn_auc_scored",
+		                         systemNAME.Data(), systemNAME.Data());
+		s.promptPsi     = dir + "_MC_PSI2S.root";
+		s.promptX       = dir + "_MC_X3872.root";
+		s.nonPromptPsi  = dir + "_MC_PSI2S_NONPROMPT.root";
+		s.nonPromptX    = dir + "_MC_X3872_NONPROMPT.root";
+		s.lxyCut        = 0.01;
+		s.ptLabel       = "10 < p_{T} < 50 GeV";
+		s.lxyPromptMin     = -0.05;
+		s.lxyPromptMax     = 0.05;
+		s.lxyNonPromptMin  = -0.02;
+		s.lxyNonPromptMax  = 0.5;
+	} else if (systemNAME == "ppRef") {
+		// the ppRef selection needs the NN Prediction, so the scored samples are used (selectionER ntmix/ppRef_pt7p5y24, NN fullPOOL/qpipi)
+		const TString dir = "/eos/user/h/hmarques/Analysis_CODES/selectionER/scored_samples/ntmix/ppRef_pt7p5y24/flat_ntmix_ppRef_pt7p5y24_nn_auc_scored";
+		s.promptPsi     = dir + "_MC_PSI2S.root";
+		s.promptX       = dir + "_MC_X3872.root";
+		s.nonPromptPsi  = dir + "_MC_PSI2S_NONPROMPT.root";
+		s.nonPromptX    = dir + "_MC_X3872_NONPROMPT.root";
+		s.lxyCut        = 0.015;
 		s.ptLabel       = "7.5 #leq p_{T} < 50 GeV";
-		s.lxyPromptMin     = -0.02;
-		s.lxyPromptMax     = 0.02;
+		s.lxyPromptMin     = -0.05;
+		s.lxyPromptMax     = 0.05;
 		s.lxyNonPromptMin  = -0.1;
 		s.lxyNonPromptMax  = .5;
 	}
 
-	const TString inclusiveFitPath = Form("%s/nominalFitModel_ntmix_PSI2S_%s.root",
-	                                       s.fitDir.Data(), s.system.Data());
+	const TString inclusiveFitPath = Form("%s/nominalFitModel_ntmix_PSI2S_%s.root", s.fitDir.Data(), s.system.Data());
 	TFile* inclusiveFit = TFile::Open(inclusiveFitPath, "READ");
 	if (!inclusiveFit || inclusiveFit->IsZombie()) {
 		::Warning("NonPromptSetupFor",
@@ -98,6 +119,7 @@ inline NonPromptSetup NonPromptSetupFor(TString systemNAME)
 		throw std::runtime_error("Missing selectionCut metadata");
 	}
 	s.baseCut = selectionCut->GetString();
+	s.mcWeight = inclusiveFit->Get<TObjString>("mcWeight")->GetString();
 	inclusiveFit->Close();
 	delete inclusiveFit;
 	return s;
@@ -109,11 +131,11 @@ struct WeightedCount {
 	double sumW2 = 0.;
 };
 
-// pThatreweight is present in every X3872/psi(2S) MC sample of both systems.
-inline WeightedCount WeightedEntries(TTree* tree, const TString& selection)
+// WEIGHT: the MC weight of the fits (NonPromptSetup::mcWeight), a branch of every X3872/psi(2S) MC sample.
+inline WeightedCount WeightedEntries(TTree* tree, const TString& selection, const TString& weight)
 {
 	tree->SetEstimate(tree->GetEntries() + 1);
-	const Long64_t n = tree->Draw("pThatreweight", selection, "goff");
+	const Long64_t n = tree->Draw(weight, selection, "goff");
 	const double* values = tree->GetV1();
 	WeightedCount count;
 	for (Long64_t i = 0; i < n; ++i) {
@@ -152,8 +174,7 @@ inline TH1D* EmptyLike(const TH1D* ref, TString name, TString title)
 }
 
 // Fraction of nonprompt MC surviving the lxy cut, bin by bin of ref.
-inline TH1D* LxyPassFraction(TTree* tree, TString name, const TH1D* ref, TString varExpr,
-                             const NonPromptSetup& s)
+inline TH1D* LxyPassFraction(TTree* tree, TString name, const TH1D* ref, TString varExpr, const NonPromptSetup& s)
 {
 	TH1D* h = EmptyLike(ref, name, Form(";%s;N(%s > %g cm) / N", varExpr.Data(), s.lxyLabel.Data(), s.lxyCut));
 	for (int i = 1; i <= h->GetNbinsX(); ++i) {
@@ -162,8 +183,8 @@ inline TH1D* LxyPassFraction(TTree* tree, TString name, const TH1D* ref, TString
 		const TString binCut = Form("%s >= %.8f && %s < %.8f", varExpr.Data(), lo, varExpr.Data(), hi);
 		const TString den = Form("(%s) && (%s)", s.baseCut.Data(), binCut.Data());
 		const TString num = Form("(%s) && (%s > %.6f)", den.Data(), s.lxyExpr.Data(), s.lxyCut);
-		const WeightedCount d = WeightedEntries(tree, den);
-		const WeightedCount n = WeightedEntries(tree, num);
+		const WeightedCount d = WeightedEntries(tree, den, s.mcWeight);
+		const WeightedCount n = WeightedEntries(tree, num, s.mcWeight);
 		const double f = (d.sumW > 0.) ? n.sumW / d.sumW : 0.;
 		const double failSumW2 = d.sumW2 - n.sumW2;
 		const double variance = (d.sumW > 0.)
@@ -193,8 +214,7 @@ inline void FillNonPromptFraction(TH1D& hOut, TH1D* hIncl, TH1D* hBenr, TH1D* hB
 		const double dF = -benr / (fmc * fmc * incl);
 		hOut.SetBinContent(i, nonprompt);
 		hOut.SetBinError(i, TMath::Sqrt(dB * dB * benrErr * benrErr +
-		                                dI * dI * inclErr * inclErr +
-		                                dF * dF * fmcErr * fmcErr));
+		                                dI * dI * inclErr * inclErr + dF * dF * fmcErr * fmcErr));
 	}
 }
 
@@ -305,8 +325,7 @@ inline void DrawFractionCanvas(TH1D& hPsi, TH1D& hX, TH1D& hPsiIncl, TH1D& hXInc
 	};
 
 	drawPage(hPsi, hX, hPsiIncl, hXIncl, "f_{nonprompt}", outPdf + "(");
-	drawPage(*hPsiPrompt, *hXPrompt, *hPsiInclPrompt, *hXInclPrompt,
-	         "f_{prompt}", outPdf + ")");
+	drawPage(*hPsiPrompt, *hXPrompt, *hPsiInclPrompt, *hXInclPrompt, "f_{prompt}", outPdf + ")");
 
 	delete hPsiPrompt;
 	delete hXPrompt;

@@ -1,4 +1,5 @@
 #include "roofitB.h"
+#include "../flatER/EventWeight.h"
 #include "TSystem.h"
 #include "TMultiGraph.h"
 #include "TGraphErrors.h"
@@ -17,15 +18,22 @@ double minhisto_B = 5.;
 double maxhisto_B = 5.8;
 int nbinsmasshisto = 40;
 
-void read_samples(RooWorkspace& w, vector<TString> label, TString fName, TString treeName, TString sample, TString system="ppRef", TString DOselCUTS="1");
+void read_samples(RooWorkspace& w, vector<TString> label, TString fName, TString treeName, TString sample, TString system="ppRef", TString DOselCUTS="1", TString mcWeight="");
 
 // PDF VARIATION FOR SYST STUDIES
-int syst_study=0;
+int syst_study=1;
 
 // PROFILE LIKELIHOOD SIGNIFICANCE + INCLUSIVE SCAN
-int use_profile_likelihood = 0;
+int use_profile_likelihood = 1;
 
-void roofitB(TString TREE = "ntphi", int FULL = 0, TString INPUTDATA = "", TString INPUTMC = "", TString VAR = "", TString CUT = "", TString SYSTEM = "ppRef", std::vector<double> VAR_BINS = {}){
+// MCWEIGHT: the MC weight, pThatreweight or pThatreweight times an event weight (pThatXncoll, pThatXmult) read from the
+// weights file of TREE and SYSTEM (flatER/EventWeight.h); recorded in the metadata (mcWeight), from where validation and
+// Acc x Eff take it.
+void roofitB(TString TREE, int FULL, TString INPUTDATA, TString INPUTMC, TString VAR, TString CUT, TString SYSTEM, std::vector<double> VAR_BINS, TString MCWEIGHT){
+
+	// model variations (systematicFILES/, read by resultER) only for the binned fits of the analysis systems: never for the
+	// inclusive fit (validation model) nor for <system>_nonPrompt (B-enriched yields, read only by the non-prompt fraction)
+	const bool doSyst = syst_study==1 && FULL==0 && !SYSTEM.EndsWith("_nonPrompt");
 
 	//Setup the working area
 	TString RESULT_BASE = Form("results/%s", SYSTEM.Data());
@@ -34,10 +42,10 @@ void roofitB(TString TREE = "ntphi", int FULL = 0, TString INPUTDATA = "", TStri
 	TString GRAPH_DIR = Form("%s/Graphs", RESULT_BASE.Data());
 	TString SYST_ROOT_DIR = Form("%s/systematicFILES", ROOT_BASE.Data());
 	TString OUTPLOTF = Form("%s/%s/%s", RESULT_BASE.Data(), TREE.Data(), VAR.Data());
-	gSystem->mkdir(TABLE_DIR.Data(),true);
+	if (doSyst) gSystem->mkdir(TABLE_DIR.Data(),true);
 	gSystem->mkdir(GRAPH_DIR.Data(), true);
 	gSystem->mkdir(ROOT_BASE.Data(), true);
-	gSystem->mkdir(SYST_ROOT_DIR.Data(), true);
+	if (doSyst) gSystem->mkdir(SYST_ROOT_DIR.Data(), true);
 	gSystem->mkdir(Form("%s", OUTPLOTF.Data()),true);
 
 	// BINING DEFINITION
@@ -72,7 +80,8 @@ void roofitB(TString TREE = "ntphi", int FULL = 0, TString INPUTDATA = "", TStri
 	RooRealVar* y     = new RooRealVar("By","By",-2.4, 2.4);
 	RooRealVar* nChargedTracks = new RooRealVar("nChargedTracks","nChargedTracks",0,2000000000);
 	RooRealVar* CentBin = new RooRealVar("CentBin","CentBin",0,100);
-	RooRealVar* pThatWeight = new RooRealVar("pThatreweight","pThatreweight",0,1.0e12);
+	RooRealVar* mcWeight = new RooRealVar("mcWeight","mcWeight",0,1.0e12);
+	RooRealVar* Bgen = new RooRealVar("Bgen", "Bgen", 0, 1.0e6);   // MC truth code: 41000 is the B0 wrong tag
 
 	RooWorkspace* ws = new RooWorkspace("ws");
 	RooWorkspace* wsMC = new RooWorkspace("ws_mc");
@@ -81,14 +90,15 @@ void roofitB(TString TREE = "ntphi", int FULL = 0, TString INPUTDATA = "", TStri
 	ws->import(*pt);
 	ws->import(*nChargedTracks);
 	ws->import(*CentBin);
-	ws->import(*pThatWeight);
+	ws->import(*mcWeight);
+	ws->import(*Bgen);
 
 	//DATA and MC SAMPLES
 	TString dataTree = TREE;
 	if (TREE == "ntmix_PSI2S" || TREE == "ntmix_X3872") dataTree = "ntmix";
 	vector<TString>   ANA_vars = {"Bpt", "By", "CentBin", "nChargedTracks"};
 	read_samples(*ws, ANA_vars, INPUTDATA.Data(), dataTree.Data(), "data", SYSTEM.Data(), SELcuts);
-	read_samples(*ws, ANA_vars, INPUTMC.Data()  , TREE.Data(), "mc", SYSTEM.Data(), SELcuts);
+	read_samples(*ws, ANA_vars, INPUTMC.Data()  , TREE.Data(), "mc", SYSTEM.Data(), SELcuts, MCWEIGHT);
 	RooDataSet* data = (RooDataSet*) ws->data("data");
 	RooDataSet* mc   = (RooDataSet*) ws->data("mc");
 	//DATA and MC SAMPLES
@@ -129,6 +139,7 @@ void roofitB(TString TREE = "ntphi", int FULL = 0, TString INPUTDATA = "", TStri
 		_count++;
 		TCanvas* c  = new TCanvas(Form("c%d"  ,_count),"",700,700);
 		TCanvas* cMC= new TCanvas(Form("cMC%d",_count),"",700,700);
+		TCanvas* cMCWT= new TCanvas(Form("cMCWT%d",_count),"",700,700);
 
 		double b_width = _varBINS[i+1]-_varBINS[i];
 
@@ -153,6 +164,7 @@ void roofitB(TString TREE = "ntphi", int FULL = 0, TString INPUTDATA = "", TStri
 			var_mean_av[i] = sumAbs / ith_DATA_bin->numEntries();
 		}
 		else if(VAR == "nChargedTracks"){var_mean_av[i] = ith_DATA_bin->mean(*nChargedTracks);}
+		else if(VAR == "CentBin"){var_mean_av[i] = ith_DATA_bin->mean(*CentBin);}
 
 		// for the bin range in the histograms
 		hori_av_low[i]  = var_mean_av[i]-_varBINS[i];
@@ -161,7 +173,7 @@ void roofitB(TString TREE = "ntphi", int FULL = 0, TString INPUTDATA = "", TStri
 		////////// FITFITFITFITFITFITFITFITFITFITFITFIT //////////
 
 		cout << "Starting the fiting function for " << TREE.Data() << " " << VAR.Data() << " ["<< _varBINS[i] << ", " << _varBINS[i+1] << "]" << endl;
-		RooFitResult* f_results = fit(SYSTEM, "", "", TREE, c, cMC, ith_DATA_bin, ith_MC_bin, mass, _varBINS[i], _varBINS[i+1], *ws, *wsMC, VAR.Data(), fitMassBins);
+		RooFitResult* f_results = fit(SYSTEM, "", "", TREE, c, cMC, cMCWT, ith_DATA_bin, ith_MC_bin, mass, _varBINS[i], _varBINS[i+1], *ws, *wsMC, VAR.Data(), fitMassBins);
 		ws->saveSnapshot(Form("nominalPars_bin%d", _count), f_results->floatParsFinal(), true);
 
 		////////// FITFITFITFITFITFITFITFITFITFITFITFIT //////////
@@ -206,32 +218,36 @@ void roofitB(TString TREE = "ntphi", int FULL = 0, TString INPUTDATA = "", TStri
 		TLatex* mesonName = new TLatex(0.2, 0.85, FitParticleLabel(TREE, true));
 		setupLABELS(mesonName, 0.060, true);
 
+		// print the integrated luminosity of the system
+		const TString lumiSystem = TString(SYSTEM).ReplaceAll("_nonPrompt", "");
+		TLatex* lumiLabel = new TLatex(0.68, 0.74, Form("#font[12]{L} = %g %s", LUMI.at(lumiSystem), lumiSystem == "ppRef" ? "pb^{-1}" : "nb^{-1}"));
+		setupLABELS(lumiLabel);
+
 		// print fit xi2
-		TLatex* chi_square = new TLatex(0.68, 0.55, Form("#chi^{2}/ndf = %.2f",chi2_vec[i]));
+		TLatex* chi_square = new TLatex(0.68, 0.69, Form("#chi^{2}/ndf = %.2f",chi2_vec[i]));
 		setupLABELS(chi_square);
 
 		// print var bin (& kinmetic info)
-		TLatex* rapidityLabel = new TLatex(0.68, 0.50, "|y| < 2.4");
+		TLatex* rapidityLabel = new TLatex(0.68, 0.64, "|y| < 2.4");
 		setupLABELS(rapidityLabel);
-		TLatex* varBIN = new TLatex(0.68, 0.45, Form("%.1f #leq %s < %.1f", (float)_varBINS[i], FitVarLabel(VAR).Data(), (float)_varBINS[i+1]));
+		TLatex* varBIN = new TLatex(0.68, 0.59, Form("%.1f #leq %s < %.1f", (float)_varBINS[i], FitVarLabel(VAR).Data(), (float)_varBINS[i+1]));
 		setupLABELS(varBIN);
 
 		// print Nsig in plot
-		TLatex* N_signal = new TLatex(0.68, 0.40, Form("Y_{s} = %.0f #pm %.0f", yield_vec[i], yield_Stat_unc[i]));
+		TLatex* N_signal = new TLatex(0.68, 0.54, Form("Y_{s} = %.0f #pm %.0f", yield_vec[i], yield_Stat_unc[i]));
 		setupLABELS(N_signal);
 
-		TLatex* variationLabel = new TLatex(0.68, 0.35, "");
+		TLatex* variationLabel = new TLatex(0.68, 0.49, "");
 		setupLABELS(variationLabel, 0.030, false);
 
 		if(TREE == "ntmix_X3872" && !SYSTEM.Contains("nonPrompt")){		//SIGNIFICANCE
 			FitSignificanceResult signif = GetFitSignificanceForPlot(
 				ws, _count, mass, ith_DATA_bin, f_results,
 				use_profile_likelihood == 1, use_profile_likelihood == 1,
-				TREE, VAR, _varBINS[i], _varBINS[i+1], OUTPLOTF, SYSTEM
-			);
+				TREE, VAR, _varBINS[i], _varBINS[i+1], OUTPLOTF, SYSTEM);
 			TPad* fitPad = (TPad*)c->GetPrimitive("p1");
 			if (fitPad) fitPad->cd();
-			TLatex *Signf = new TLatex(0.68, 0.35, Form("%s = %.2f", signif.label.Data(), signif.value));
+			TLatex *Signf = new TLatex(0.68, 0.49, Form("%s = %.2f", signif.label.Data(), signif.value));
 			setupLABELS(Signf, 0.035);
 		}
 
@@ -244,9 +260,11 @@ void roofitB(TString TREE = "ntphi", int FULL = 0, TString INPUTDATA = "", TStri
 		if(VAR == "By"){
 			c->SaveAs(  Form("%s/data_%s_%s_%0.1f_%0.1f_",OUTPLOTF.Data(),SYSTEM.Data(),Form("abs(%s)",VAR.Data()), (float)_varBINS[i],(float)_varBINS[i+1])+TREE+".pdf");
 			cMC->SaveAs(Form("%s/mc_%s_%s_%0.1f_%0.1f_"  ,OUTPLOTF.Data(),SYSTEM.Data(),Form("abs(%s)",VAR.Data()), (float)_varBINS[i],(float)_varBINS[i+1])+TREE+".pdf");
+			if (TREE == "ntKstar") cMCWT->SaveAs(Form("%s/mc_%s_%s_%0.1f_%0.1f_WT_",OUTPLOTF.Data(),SYSTEM.Data(),Form("abs(%s)",VAR.Data()), (float)_varBINS[i],(float)_varBINS[i+1])+TREE+".pdf");
 		}else{
 			c->SaveAs(  Form("%s/data_%s_%s_%i_%i_",OUTPLOTF.Data(),SYSTEM.Data(),VAR.Data(),(int)_varBINS[i],(int)_varBINS[i+1])+TREE+".pdf");
 			cMC->SaveAs(Form("%s/mc_%s_%s_%i_%i_"  ,OUTPLOTF.Data(),SYSTEM.Data(),VAR.Data(),(int)_varBINS[i],(int)_varBINS[i+1])+TREE+".pdf");
+			if (TREE == "ntKstar") cMCWT->SaveAs(Form("%s/mc_%s_%s_%i_%i_WT_",OUTPLOTF.Data(),SYSTEM.Data(),VAR.Data(),(int)_varBINS[i],(int)_varBINS[i+1])+TREE+".pdf");
 		}
 		// Save
 
@@ -258,15 +276,16 @@ void roofitB(TString TREE = "ntphi", int FULL = 0, TString INPUTDATA = "", TStri
 		double max_signal=0.;
 		double max_back=0.;
 
-		if(syst_study==1 && FULL==0){
+		if(doSyst){
 			//BACKGROUND MODEL SYSTEMATIC STUDY
 			for(int j=0; j < static_cast<int>(background.size()); j++)
 			{
-				RooFitResult* f_back = fit(SYSTEM, "background", background[j].code.c_str(), TREE, c, cMC, ith_DATA_bin, ith_MC_bin, mass, _varBINS[i], _varBINS[i+1], *ws, *wsMC, VAR, fitMassBins);
+				RooFitResult* f_back = fit(SYSTEM, "background", background[j].code.c_str(), TREE, c, cMC, cMCWT, ith_DATA_bin, ith_MC_bin, mass, _varBINS[i], _varBINS[i+1], *ws, *wsMC, VAR, fitMassBins);
 				RooRealVar* chi2_data_norm_back = ws->var(Form("chi2_data_norm%d_%s", _count, background[j].code.c_str()));
 				RooRealVar* fitYield_back = static_cast<RooRealVar*>(f_back->floatParsFinal().at(f_back->floatParsFinal().index(Form("nsig%d_%s",_count,background[j].code.c_str()))));
 				chi2_vec_back[j][i] = (chi2_data_norm_back ? chi2_data_norm_back->getVal() : -1.0);
-				chi_square->SetText(0.68,0.55,Form("#chi^{2}/ndf = %.2f ",chi2_vec_back[j][i]));
+				chi_square->SetText(0.68,0.69,Form("#chi^{2}/ndf = %.2f ",chi2_vec_back[j][i]));
+				lumiLabel->Draw();
 				chi_square->Draw();
 				rapidityLabel->Draw();
 				varBIN->Draw();
@@ -291,11 +310,12 @@ void roofitB(TString TREE = "ntphi", int FULL = 0, TString INPUTDATA = "", TStri
 			//SIGNAL MODEL SYSTEMATIC STUDY
 			for(int j=0; j< static_cast<int>(signal.size()); j++)
 			{
-				RooFitResult* f_signal = fit(SYSTEM, "signal", signal[j].code.c_str(), TREE, c, cMC, ith_DATA_bin, ith_MC_bin, mass, _varBINS[i], _varBINS[i+1], *ws, *wsMC, VAR, fitMassBins);
+				RooFitResult* f_signal = fit(SYSTEM, "signal", signal[j].code.c_str(), TREE, c, cMC, cMCWT, ith_DATA_bin, ith_MC_bin, mass, _varBINS[i], _varBINS[i+1], *ws, *wsMC, VAR, fitMassBins);
 				RooRealVar* chi2_data_norm_sig = ws->var(Form("chi2_data_norm%d_%s", _count, signal[j].code.c_str()));
 				RooRealVar* fitYield_signal = static_cast<RooRealVar*>(f_signal->floatParsFinal().at(f_signal->floatParsFinal().index(Form("nsig%d_%s",_count,signal[j].code.c_str()))));
 					chi2_vec_sig[j][i] = (chi2_data_norm_sig ? chi2_data_norm_sig->getVal() : -1.0);
-					chi_square->SetText(0.68, 0.55, Form("#chi^{2}/ndf = %.2f ", chi2_vec_sig[j][i]));
+					chi_square->SetText(0.68, 0.69, Form("#chi^{2}/ndf = %.2f ", chi2_vec_sig[j][i]));
+					lumiLabel->Draw();
 					chi_square->Draw();
 					rapidityLabel->Draw();
 					varBIN->Draw();
@@ -306,7 +326,7 @@ void roofitB(TString TREE = "ntphi", int FULL = 0, TString INPUTDATA = "", TStri
 					mesonName->Draw();
 					c->Update();
 
-				if (signal[j].code != "fixed") {
+				if (signal[j].code != "floating") {
 					if(VAR == "By"){ cMC->SaveAs(Form("%s/mc_%s_%s_%0.1f_%0.1f_%s_",OUTPLOTF.Data(),SYSTEM.Data(),Form("abs(%s)",VAR.Data()), (float)_varBINS[i], (float)_varBINS[i+1],signal[j].code.c_str())+TREE+".pdf");}
 					else { cMC->SaveAs(Form("%s/mc_%s_%s_%i_%i_%s_",OUTPLOTF.Data(),SYSTEM.Data(),VAR.Data(), (int)_varBINS[i], (int)_varBINS[i+1],signal[j].code.c_str() )+TREE+".pdf");}
 				}
@@ -349,7 +369,7 @@ void roofitB(TString TREE = "ntphi", int FULL = 0, TString INPUTDATA = "", TStri
 	inputMCStr.Write("inputMC");
 	TObjString inputDataStr(INPUTDATA);
 	inputDataStr.Write("inputData");
-	TObjString mcWeightStr("pThatreweight");
+	TObjString mcWeightStr(MCWEIGHT);
 	mcWeightStr.Write("mcWeight");
 	TObjString fitModeStr(FULL==1 ? "inclusive" : "binned");
 	fitModeStr.Write("fitMode");
@@ -375,11 +395,11 @@ void roofitB(TString TREE = "ntphi", int FULL = 0, TString INPUTDATA = "", TStri
 	if (FULL==1) return;
 
 	//systematic tables!
-	if(syst_study==1 && FULL==0){
+	if(doSyst){
 		vector<string> labels_back;
 		vector<string> col_name_back;
 		vector<string> labels_signal;
-		vector<string> labels_general = GetGeneralSystematicLabels();
+		vector<string> labels_general = {"Background PDF", "Signal PDF", "Total Systematic"};
 		vector<string> col_name_general;
 		vector<string> col_name_signal;
 		col_name_back.push_back("Background Model");
@@ -396,8 +416,7 @@ void roofitB(TString TREE = "ntphi", int FULL = 0, TString INPUTDATA = "", TStri
 		WriteSystematicsTablesDocument(
 			string(TABLE_DIR.Data()) + "/systematics_tables_" + string(TREE.Data()) + "_" + string(SYSTEM.Data()) + "_" + string(VAR.Data()),
 			col_name_signal, col_name_back, col_name_general, labels_signal, labels_back, labels_general, sig_syst_rel_values,
-			back_syst_rel_values, BuildGeneralSystematicNumbers(general_syst, stat_error)
-		);
+			back_syst_rel_values, general_syst);
 
 		TH1D* hLeadingTotalUnc = new TH1D("hLeadingTotalUncPercent", ";" + FitVarLabel(VAR) + ";Leading total uncertainty (%)", _nBins, _varBINS.data());
 		hLeadingTotalUnc->SetStats(0);
@@ -630,7 +649,7 @@ void roofitB(TString TREE = "ntphi", int FULL = 0, TString INPUTDATA = "", TStri
 		gr_staterr->SetName("Y_stat");
 		mg->Add(gr_staterr, "PE");
 		leg_d->AddEntry(gr_staterr, "Statistical Uncertainty", "e");
-		if(syst_study==1){
+		if(doSyst){
 			TGraphAsymmErrors* gr_systerr = new TGraphAsymmErrors(_nBins, var_mean_av, yield_vec, nullptr, nullptr, yield_vec_systerr_low, yield_vec_systerr_high);
 			gr_systerr->SetLineColor(2);
 			gr_systerr->SetMarkerColor(2);
@@ -730,7 +749,7 @@ void roofitB(TString TREE = "ntphi", int FULL = 0, TString INPUTDATA = "", TStri
 		gr_chi2->SetMarkerStyle(20);
 		gr_chi2->SetLineWidth(2);
 
-		if(syst_study==1){
+		if(doSyst){
 			//chi2 plot part (sigsum) starts
 			TCanvas c_chi2_sigsum;
 			TMultiGraph* mg_chi2_sigsum = new TMultiGraph();
@@ -822,7 +841,7 @@ void roofitB(TString TREE = "ntphi", int FULL = 0, TString INPUTDATA = "", TStri
 
 
 
-void read_samples(RooWorkspace& w, vector<TString> label, TString fName, TString treeName, TString sample, TString colsys, TString DOselCUTS){
+void read_samples(RooWorkspace& w, vector<TString> label, TString fName, TString treeName, TString sample, TString colsys, TString DOselCUTS, TString mcWeight){
 
 	cout << "Reading " <<  colsys.Data() << " " << treeName.Data() << " " << sample.Data() << " samples" << endl;
 	cout << "at: " << fName.Data() << endl;
@@ -836,6 +855,7 @@ void read_samples(RooWorkspace& w, vector<TString> label, TString fName, TString
 	TDirectory* savedDir = gDirectory;
 	gROOT->cd();
 	TTree* t1 = tIn->CopyTree(fullCut);
+	if (sample == "mc") AddMCWeightBranch(t1, mcWeight, treeName, colsys);   // the MC weight of the fit
 	savedDir->cd();
 
 	// Get the variables
@@ -843,10 +863,11 @@ void read_samples(RooWorkspace& w, vector<TString> label, TString fName, TString
 	arg_list.add(*(w.var("Bmass")));
 	for(auto lab : label){arg_list.add(*(w.var(lab)));}
 	if (sample == "mc") {
-		arg_list.add(*(w.var("pThatreweight")));
+		arg_list.add(*(w.var("mcWeight")));
+		arg_list.add(*(w.var("Bgen")));
 	}
 	RooDataSet* data_s = sample == "mc"
-		? new RooDataSet(sample, sample, t1, arg_list, "", "pThatreweight")
+		? new RooDataSet(sample, sample, t1, arg_list, "", "mcWeight")
 		: new RooDataSet(sample, sample, t1, arg_list);
 	w.import(*data_s);
 }

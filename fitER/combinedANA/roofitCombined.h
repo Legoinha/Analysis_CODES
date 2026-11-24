@@ -4,8 +4,11 @@
 // drawings. roofitCombined.C runs the bins and writes the products. The model is the one of ../roofitB.h.
 
 #include "../aux/uti.h"
+#include "../../flatER/EventWeight.h"
 #include "RooCategory.h"
 #include "RooSimultaneous.h"
+#include "RooCurve.h"
+#include "RooNumIntConfig.h"
 #include "TTreeFormula.h"
 #include "TMatrixDSym.h"
 #include "Math/QuantFuncMathCore.h"
@@ -26,7 +29,8 @@ struct TreeSetup {
 	double peakCountHalfWidth;  // DATA counted around the peak for the initial signal yield
 	TString background;         // nominal background: 2nd, 3rd (Chebychev), expo (exponential)
 	bool partialReco;           // erfc of the partially reconstructed B
-	bool significance;          // the plots show the significance of the signal (per year and of the combined fit)
+	bool wrongTag;              // B0: signal = right tag + wrong tag (K and pi masses swapped), BuildYearModel
+	bool significance;         // the plots show the significance of the signal (per year and of the combined fit)
 	double plotMin, plotMax;    // drawn mass range
 	TString massTitle;
 	TString decay;              // legend of the signal
@@ -35,15 +39,15 @@ struct TreeSetup {
 inline const TreeSetup& GetTreeSetup(const TString& tree)
 {
 	static const std::map<TString, TreeSetup> setups = {
-		{"ntmix_X3872", {"ntmix", X3872_MASS, 3.8, 4.0, 20, 0.035, 0.005, "2nd", false, true, 3.8, 4.0,
+		{"ntmix_X3872", {"ntmix", X3872_MASS, 3.8, 4.0, 20, 0.035, 0.005, "2nd", false, false, true, 3.8, 4.0,
 		                 "m_{J/#psi #pi^{+} #pi^{-}} [GeV/c^{2}]", " X(3872) #rightarrow J/#psi #pi^{+} #pi^{-}"}},
-		{"ntmix_PSI2S", {"ntmix", PSI2S_MASS, 3.6, 3.8, 20, 0.03, 0.005, "2nd", false, false, 3.6, 3.8,
+		{"ntmix_PSI2S", {"ntmix", PSI2S_MASS, 3.6, 3.8, 20, 0.03, 0.005, "2nd", false, false, false, 3.6, 3.8,
 		                 "m_{J/#psi #pi^{+} #pi^{-}} [GeV/c^{2}]", " #psi(2S) #rightarrow J/#psi #pi^{+} #pi^{-}"}},
-		{"ntKp", {"ntKp", Bu_MASS, 5.0, 5.8, 40, 0.1, 0.05, "expo", true, false, 5.05, 5.55,
+		{"ntKp", {"ntKp", Bu_MASS, 5.0, 5.8, 40, 0.1, 0.05, "expo", true, false, false, 5.05, 5.55,
 		          "m_{J/#psi K^{+}} [GeV/c^{2}]", " B^{+} #rightarrow J/#psi K^{+}"}},
-		{"ntKstar", {"ntKstar", Bd_MASS, 5.0, 5.8, 40, 0.07, 0.05, "3rd", false, true, 5.05, 5.55,
+		{"ntKstar", {"ntKstar", Bd_MASS, 5.0, 5.8, 40, 0.07, 0.05, "expo", false, true, true, 5.05, 5.55,
 		             "m_{J/#psi #pi^{+} K^{-}} [GeV/c^{2}]", " B^{0} #rightarrow J/#psi K^{*}"}},
-		{"ntphi", {"ntphi", Bs_MASS, 5.0, 5.8, 40, 0.07, 0.05, "3rd", false, false, 5.2, 5.55,
+		{"ntphi", {"ntphi", Bs_MASS, 5.0, 5.8, 40, 0.07, 0.05, "expo", false, false, false, 5.2, 5.55,
 		           "m_{J/#psi K^{+} K^{-}} [GeV/c^{2}]", " B_{s}^{0} #rightarrow J/#psi K^{+}K^{-}"}},
 	};
 	return setups.at(tree);
@@ -59,17 +63,20 @@ struct YearModel {
 	RooRealVar *mean = nullptr, *scale = nullptr, *sigma1 = nullptr, *sigma2 = nullptr, *sig1frac = nullptr;
 	RooRealVar *nsig = nullptr, *nbkg = nullptr, *nbkgPart = nullptr, *nsigMC = nullptr;
 	RooAbsPdf *sig = nullptr, *bkg = nullptr, *erfc = nullptr, *model = nullptr, *modelMC = nullptr;
+	RooAbsPdf *sigRT = nullptr, *sigWT = nullptr;  // B0: sig = right tag + wrong tag (every other tree: sigRT = sig)
 };
 
 // Builds the model of one year as roofitB.h builds it: the double-Gaussian signal (or the signal variation SIGCODE:
-// 1gauss, 3gauss, gauss_cb, fixed), the nominal background of the tree (TreeSetup; or the background variation
-// BKGCODE: 2nd, 3rd, 4th) and, for ntKp, the partially reconstructed B (erfc). Only the yields belong to the year
-// (nsig, nbkg, nbkg_part_r and the MC normalization nsigMC): their names are those of roofitB.h (nsig1_, ...) with
-// "_<YEAR>" appended. Every other parameter (mean, scale, MC signal shape, background and erfc shapes) carries no
-// year and is created once per POOL, so all years of one fit hold the same object. The pdfs belong to the year.
+// 1gauss, 3gauss, gauss_cb, floating), for ntKstar plus the wrong tag, the nominal background of the tree (TreeSetup; or
+// the background variation BKGCODE: 2nd, 3rd, 4th) and, for ntKp, the partially reconstructed B (erfc). Common to the years are the signal
+// mean and, for ntKp, the erfc shape (m_nonprompt_scale, m_nonprompt_shift; its yield stays per year): they carry no
+// year and are created once per POOL, so all years of one fit hold the same objects. Every other parameter belongs to
+// the year (yields, MC normalization nsigMC, width scale, MC signal shape, combinatorial background shape): its name
+// is the one of roofitB.h (nsig1_, ...) with "_<YEAR>" appended. The pdfs belong to the year, except the erfc, which is
+// pooled with its shape.
 // YEAR = "" builds the per-year export, whose names are exactly those of roofitB.h.
 YearModel BuildYearModel(const TString& tree, int bin, const TString& sigCode, const TString& bkgCode, const TString& year,
-                         std::map<TString, RooRealVar*>& pool, RooRealVar* mass, RooDataSet* data, RooDataSet* mc)
+                         std::map<TString, RooAbsArg*>& pool, RooRealVar* mass, RooDataSet* data, RooDataSet* mc)
 {
 	YearModel m;
 	const TreeSetup& setup = GetTreeSetup(tree);
@@ -82,36 +89,37 @@ YearModel BuildYearModel(const TString& tree, int bin, const TString& sigCode, c
 	auto par = [&](TString base, bool perYear, double value, double low, double high) {
 		const TString n = name(base, perYear);
 		if (!pool.count(n)) pool[n] = new RooRealVar(n, n, value, low, high);
-		m.pars.push_back(pool[n]);
-		return pool[n];
+		RooRealVar* v = static_cast<RooRealVar*>(pool[n]);
+		m.pars.push_back(v);
+		return v;
 	};
 
 	const double peak = setup.peak;
 	m.mean = par(Form("mean%d_%s", bin, c), false, peak, peak - 0.01, peak + 0.01);
-	m.scale = par("scale", false, 1, 0.9, 1.15);
-	m.sigma1 = par(Form("sigma1%d_%s", bin, c), false, 0.01, 0.001, 0.1);
+	m.scale = par("scale", true, 1, 0.9, 1.15);
+	m.sigma1 = par(Form("sigma1%d_%s", bin, c), true, 0.01, 0.001, 0.1);
 	m.shapePars.push_back(m.sigma1);
 	RooAbsPdf* sig1 = new RooGaussian(name(Form("sig1%d_%s", bin, c), true), "", *mass, *m.mean,
 		*new RooProduct(name(Form("scaled_sigma1%d_%s", bin, c), true), "", RooArgList(*m.scale, *m.sigma1)));
 	if (sigCode == "1gauss") m.sig = sig1;
 	else if (sigCode == "gauss_cb") {
-		RooRealVar* sigmaCB = par(Form("sigma4cb%d_%s", bin, c), false, 0.005, 0.001, 0.05);
-		RooRealVar* alpha = par(Form("alpha%d_%s", bin, c), false, 4., 0., 15.);
-		RooRealVar* n = par(Form("n_%d_%s", bin, c), false, 10., -100., 200.);
-		m.sig1frac = par(Form("sig1frac%d_%s", bin, c), false, 0.5, 0.01, 1.);
+		RooRealVar* sigmaCB = par(Form("sigma4cb%d_%s", bin, c), true, 0.005, 0.001, 0.05);
+		RooRealVar* alpha = par(Form("alpha%d_%s", bin, c), true, 4., 0.5, 5.);   // a tail within 0.5-5 sigma (2026-11-23): 0-15 let it leave the window and n run free
+		RooRealVar* n = par(Form("n_%d_%s", bin, c), true, 10., 1., 50.);   // physical CB power (2026-11-23), was -100-200
+		m.sig1frac = par(Form("sig1frac%d_%s", bin, c), true, 0.5, 0.01, 1.);
 		m.shapePars.insert(m.shapePars.end(), {sigmaCB, alpha, n, m.sig1frac});
 		RooAbsPdf* cb = new RooCBShape(name(Form("CB%d_%s", bin, c), true), "", *mass, *m.mean,
 			*new RooProduct(name(Form("scaled_sigmacb%d_%s", bin, c), true), "", RooArgList(*m.scale, *sigmaCB)), *alpha, *n);
 		m.sig = new RooAddPdf(name(Form("sig_gaussCB%d_%s", bin, c), true), "", RooArgList(*sig1, *cb), RooArgList(*m.sig1frac));
 	} else {
-		m.sigma2 = par(Form("sigma2%d_%s", bin, c), false, 0.005, 0.001, 0.1);
-		m.sig1frac = par(Form("sig1frac%d_%s", bin, c), false, 0.5, 0.01, 1.);
+		m.sigma2 = par(Form("sigma2%d_%s", bin, c), true, 0.005, 0.001, 0.1);
+		m.sig1frac = par(Form("sig1frac%d_%s", bin, c), true, 0.5, 0.01, 1.);
 		m.shapePars.insert(m.shapePars.end(), {m.sigma2, m.sig1frac});
 		RooAbsPdf* sig2 = new RooGaussian(name(Form("sig2%d_%s", bin, c), true), "", *mass, *m.mean,
 			*new RooProduct(name(Form("scaled_sigma2%d_%s", bin, c), true), "", RooArgList(*m.scale, *m.sigma2)));
 		if (sigCode == "3gauss") {
-			RooRealVar* sigma3 = par(Form("sigma3%d_%s", bin, c), false, 0.01, 0.001, 0.03);
-			RooRealVar* sig2frac = par(Form("sig2frac%d_%s", bin, c), false, 0.5, 0.01, 1.);
+			RooRealVar* sigma3 = par(Form("sigma3%d_%s", bin, c), true, 0.01, 0.001, 0.03);
+			RooRealVar* sig2frac = par(Form("sig2frac%d_%s", bin, c), true, 0.5, 0.01, 1.);
 			m.shapePars.insert(m.shapePars.end(), {sigma3, sig2frac});
 			RooAbsPdf* sig3 = new RooGaussian(name(Form("sig3%d_%s", bin, c), true), "", *mass, *m.mean,
 				*new RooProduct(name(Form("scaled_sigma3%d_%s", bin, c), true), "", RooArgList(*m.scale, *sigma3)));
@@ -122,8 +130,29 @@ YearModel BuildYearModel(const TString& tree, int bin, const TString& sigCode, c
 		}
 	}
 
-	m.nsigMC = par(Form("nsigMC%d_%s", bin, c), true, mc->sumEntries(), 0.9 * mc->sumEntries(), 1.1 * mc->sumEntries());
+	const double nRT = mc->sumEntries("Bgen != 41000");
+	m.nsigMC = par(Form("nsigMC%d_%s", bin, c), true, nRT, 0.9 * nRT, 1.1 * nRT);
 	m.modelMC = new RooAddPdf(name(Form("modelMC%d_%s", bin, c), true), "", RooArgList(*m.sig), RooArgList(*m.nsigMC));
+	m.sigRT = m.sig;
+
+	// B0 (as roofitB.h): the wrong-tag candidates (WT, Bgen == 41000), a double Gaussian at the mean plus an offset with its
+	// widths x scale, shape from the WT MC of the year (FitCombined), fraction of the signal = WT share of the year's MC
+	if (setup.wrongTag) {
+		RooRealVar* dmeanWT = par(Form("dmeanWT%d_%s", bin, c), true, 0., -0.05, 0.05);
+		RooRealVar* sigmaWT1 = par(Form("sigmaWT1%d_%s", bin, c), true, 0.04, 0.005, 0.3);
+		RooRealVar* sigmaWT2 = par(Form("sigmaWT2%d_%s", bin, c), true, 0.1, 0.005, 0.3);
+		RooRealVar* sigWT1frac = par(Form("sigWT1frac%d_%s", bin, c), true, 0.7, 0.01, 1.);
+		RooRealVar* fracWT = par(Form("fracWT%d_%s", bin, c), true, mc->sumEntries("Bgen == 41000") / mc->sumEntries(), 0., 1.);
+		fracWT->setConstant(true);
+		m.shapePars.insert(m.shapePars.end(), {dmeanWT, sigmaWT1, sigmaWT2, sigWT1frac});
+		RooAbsReal* meanWT = new RooFormulaVar(name(Form("meanWT%d_%s", bin, c), true), "@0+@1", RooArgList(*m.mean, *dmeanWT));
+		RooAbsPdf* wt1 = new RooGaussian(name(Form("sigWT1%d_%s", bin, c), true), "", *mass, *meanWT,
+			*new RooProduct(name(Form("scaled_sigmaWT1%d_%s", bin, c), true), "", RooArgList(*m.scale, *sigmaWT1)));
+		RooAbsPdf* wt2 = new RooGaussian(name(Form("sigWT2%d_%s", bin, c), true), "", *mass, *meanWT,
+			*new RooProduct(name(Form("scaled_sigmaWT2%d_%s", bin, c), true), "", RooArgList(*m.scale, *sigmaWT2)));
+		m.sigWT = new RooAddPdf(name(Form("sig_WT%d_%s", bin, c), true), "", RooArgList(*wt1, *wt2), RooArgList(*sigWT1frac));
+		m.sig = new RooAddPdf(name(Form("sig_RTWT%d_%s", bin, c), true), "", RooArgList(*m.sigWT, *m.sig), RooArgList(*fracWT));
+	}
 
 	const double nData = data->sumEntries();
 	const double nPeak = data->sumEntries(Form("abs(Bmass-%g)<%g", peak, setup.peakCountHalfWidth));
@@ -132,21 +161,32 @@ YearModel BuildYearModel(const TString& tree, int bin, const TString& sigCode, c
 
 	const TString bkgType = bkgCode == "" ? setup.background : bkgCode;
 	if (bkgType == "expo") {
-		RooRealVar* lambda = par(Form("lambda%d_%s", bin, c), false, -0.5, -5., 0.1);
+		RooRealVar* lambda = par(Form("lambda%d_%s", bin, c), true, -0.5, -5., 0.1);
 		m.bkg = new RooExponential(name(Form("bkg%d_%s", bin, c), true), "", *mass, *lambda);
 	} else {
 		const double init[] = {-0.35, -0.05, 0.01, 0.0};
 		RooArgList coefficients;
-		for (int k = 0; k < std::atoi(bkgType.Data()); ++k) coefficients.add(*par(Form("a%d%d_%s", k, bin, c), false, init[k], -2., 2.));
+		for (int k = 0; k < std::atoi(bkgType.Data()); ++k) coefficients.add(*par(Form("a%d%d_%s", k, bin, c), true, init[k], -2., 2.));
 		m.bkg = new RooChebychev(name(Form("bkg%d_%s", bin, c), true), "", *mass, coefficients);
 	}
 
 	if (setup.partialReco) {
-		m.nbkgPart = par(Form("nbkg_part_r%d_%s", bin, c), true, std::max(1.0, 0.05 * nData), 0.0, nData);
-		RooRealVar* erfcScale = par(Form("m_nonprompt_scale%d_%s", bin, c), false, 0.01, 0.001, 0.1);
+		// at least 25 partially reconstructed B (user, 2026-11-22): the free yield went to 0 in some bins and variations
+		m.nbkgPart = par(Form("nbkg_part_r%d_%s", bin, c), true, std::max(25.0, 0.05 * nData), 25.0, nData);
+		// edge width at least 15 MeV (user, 2026-11-22): a smooth partially reconstructed B, not the step the free fit took
+		RooRealVar* erfcScale = par(Form("m_nonprompt_scale%d_%s", bin, c), false, 0.02, 0.015, 0.1);
 		RooRealVar* erfcShift = par(Form("m_nonprompt_shift%d_%s", bin, c), false, 5.15, 5.1, 5.2);
-		m.erfc = new RooGenericPdf(name(code == "" ? Form("erfc%d", bin) : Form("erfc%d_%s", bin, c), true),
-		                           "0.5*TMath::Erfc((@0-@2)/@1)", RooArgList(*mass, *erfcScale, *erfcShift));
+		// one erfc shared by the years (its parameters are shared): its numeric normalization is computed once per
+		// likelihood evaluation instead of once per year (B+ combined fit ~4x faster, 2026-11-22)
+		const TString erfcName = code == "" ? Form("erfc%d", bin) : Form("erfc%d_%s", bin, c);
+		if (!pool.count(erfcName)) {
+			RooGenericPdf* erfc = new RooGenericPdf(erfcName, "0.5*TMath::Erfc((@0-@2)/@1)", RooArgList(*mass, *erfcScale, *erfcShift));
+			// no analytic integral: the default numeric one (Romberg) needs ~1 s per normalization on the ~10 MeV step,
+			// the adaptive Gauss-Kronrod ~30 ms, same NLL to 3e-5 (2026-11-18)
+			erfc->specialIntegratorConfig(true)->method1D().setLabel("RooAdaptiveGaussKronrodIntegrator1D");
+			pool[erfcName] = erfc;
+		}
+		m.erfc = static_cast<RooAbsPdf*>(pool[erfcName]);
 		m.model = new RooAddPdf(name(Form("model%d_%s", bin, c), true), "", RooArgList(*m.sig, *m.bkg, *m.erfc),
 		                        RooArgList(*m.nsig, *m.nbkg, *m.nbkgPart));
 	} else {
@@ -161,7 +201,7 @@ YearModel BuildYearModel(const TString& tree, int bin, const TString& sigCode, c
 YearModel ExportYearModel(const TString& tree, int bin, const TString& sigCode, const TString& bkgCode, const YearModel& fitted,
                           const RooArgSet& values, RooRealVar* mass, RooDataSet* data, RooDataSet* mc)
 {
-	std::map<TString, RooRealVar*> pool;
+	std::map<TString, RooAbsArg*> pool;
 	YearModel exported = BuildYearModel(tree, bin, sigCode, bkgCode, "", pool, mass, data, mc);
 	for (size_t k = 0; k < exported.pars.size(); ++k) {
 		const RooRealVar* v = static_cast<const RooRealVar*>(values.find(fitted.pars[k]->GetName()));
@@ -172,18 +212,21 @@ YearModel ExportYearModel(const TString& tree, int bin, const TString& sigCode, 
 	return exported;
 }
 
-// The candidates of TREENAME in FILE that pass CUT inside the mass window, as a RooDataSet of VARS, weighted by
-// pThatreweight when VARS holds it (MC). Only the branches the cut and VARS read are copied: a scored DATA tree
-// holds ~80 branches and several GB.
+// The candidates of TREENAME in FILE that pass CUT inside the mass window, as a RooDataSet of VARS. The MC (VARS hold
+// mcWeight) is weighted by MCWEIGHT, pThatreweight times the event weight of TREENAME and SYSTEM (flatER/EventWeight.h).
+// Only the branches the cut, VARS and the weight read are copied: a scored DATA tree holds ~80 branches and several GB.
 RooDataSet* ReadSample(const TString& file, const TString& treeName, const TString& cut, const RooArgSet& vars,
-                       const TString& name, double massMin, double massMax)
+                       const TString& name, double massMin, double massMax, const TString& mcWeight,
+                       const TString& system)
 {
+	const bool isMC = vars.find("mcWeight");
 	const TString fullCut = Form("(%s) && (Bmass > %f) && (Bmass < %f)", cut.Data(), massMin, massMax);
 	cout << "Reading " << treeName << " from " << file << endl << "  selection: " << fullCut << endl;
 	TFile* input = TFile::Open(file);
 	TTree* tree = input->Get<TTree>(treeName);
 	std::vector<TString> branches;
-	for (const RooAbsArg* v : vars) branches.push_back(v->GetName());
+	for (const RooAbsArg* v : vars) if (TString(v->GetName()) != "mcWeight") branches.push_back(v->GetName());
+	if (isMC) branches.push_back("pThatreweight");
 	{
 		TTreeFormula formula("readSampleCut", fullCut, tree);
 		for (int i = 0; i < formula.GetNcodes(); ++i) branches.push_back(formula.GetLeaf(i)->GetBranch()->GetName());
@@ -192,16 +235,18 @@ RooDataSet* ReadSample(const TString& file, const TString& treeName, const TStri
 	for (const TString& b : branches) tree->SetBranchStatus(b, 1);
 	gROOT->cd();
 	TTree* selected = tree->CopyTree(fullCut);
-	RooDataSet* ds = vars.find("pThatreweight")
-		? new RooDataSet(name, name, selected, vars, "", "pThatreweight")
-		: new RooDataSet(name, name, selected, vars);
+	if (isMC) AddMCWeightBranch(selected, mcWeight, treeName, system);
+	RooDataSet* ds = isMC ? new RooDataSet(name, name, selected, vars, "", "mcWeight")
+	                      : new RooDataSet(name, name, selected, vars);
 	input->Close();
 	cout << "  " << ds->numEntries() << " candidates (sum of weights " << ds->sumEntries() << ")" << endl;
 	return ds;
 }
 
-// Draws one MC signal fit as roofitB.h draws it.
-void DrawMCFit(TCanvas* cMC, const TString& tree, RooRealVar* mass, RooDataSet* mc, const YearModel& m, int nMassBins)
+// Draws one MC signal fit as roofitB.h draws it: the right-tag one (the signal MC of every tree but B0) or, WRONGTAG, the
+// B0 wrong-tag one.
+void DrawMCFit(TCanvas* cMC, const TString& tree, RooRealVar* mass, RooDataSet* mc, const YearModel& m, int nMassBins,
+               bool wrongTag = false)
 {
 	static int nDrawn = 0;
 	++nDrawn;
@@ -241,25 +286,31 @@ void DrawMCFit(TCanvas* cMC, const TString& tree, RooRealVar* mass, RooDataSet* 
 
 	pad->cd();
 	const TString dataName = Form("dsMC_%d", nDrawn), sigName = Form("sigMC_%d", nDrawn);
-	mc->plotOn(frame, Name(dataName), Binning(nMassBins), MarkerSize(0.5), MarkerStyle(8), LineColor(1), LineWidth(1));
-	m.modelMC->plotOn(frame, Name(sigName), Range("signal"), NormRange("signal"), Normalization(m.nsigMC->getVal(), RooAbsReal::NumEvent),
-	                  DrawOption("LF"), FillStyle(3002), FillColor(signalColor), LineStyle(7), LineColor(signalColor), LineWidth(1));
-	m.modelMC->plotOn(frame, DrawOption("L"), LineWidth(0));
-	m.modelMC->paramOn(frame, Layout(0.18, 0.48, 0.78), Format("NEU", AutoPrecision(2)));
-	frame->getAttFill()->SetFillStyle(0);
-	frame->getAttLine()->SetLineWidth(0);
+	std::unique_ptr<RooAbsData> plotted(mc->reduce(wrongTag ? "Bgen == 41000" : "Bgen != 41000"));
+	RooAbsPdf* pdf = wrongTag ? m.sigWT : m.modelMC;
+	const TString range = wrongTag ? "all" : "signal";
+	const int color = wrongTag ? kYellow + 1 : signalColor;
+	plotted->plotOn(frame, Name(dataName), Binning(nMassBins), MarkerSize(0.5), MarkerStyle(8), LineColor(1), LineWidth(1));
+	pdf->plotOn(frame, Name(sigName), Range(range), NormRange(range),
+	            Normalization(wrongTag ? plotted->sumEntries() : m.nsigMC->getVal(), RooAbsReal::NumEvent),
+	            DrawOption("LF"), FillStyle(3002), FillColor(color), LineStyle(7), LineColor(color), LineWidth(1));
+	pdf->plotOn(frame, DrawOption("L"), LineWidth(0));
+	frame->SetMinimum(0);
+	frame->SetMaximum(2.6 * frame->GetMaximum());
+	FitColumns(frame, pad, pdf, dataName, 0.69, true, 1.0);
 	frame->Draw();
 	TLatex* particle = new TLatex(0.2, 0.85, FitParticleLabel(tree, true));
 	setupLABELS(particle, 0.060, true);
 	cMC->RedrawAxis();
 
-	TLegend* leg = new TLegend(0.6, 0.78, 0.92, 0.90, NULL, "brNDC");
+	const TString kind = wrongTag ? "Wrong-tag" : (setup.wrongTag ? "Right-tag" : "Signal");
+	TLegend* leg = new TLegend(0.17, 0.69, 0.45, 0.78, NULL, "brNDC");  // under the particle label
 	leg->SetBorderSize(0);
 	leg->SetTextSize(0.035);
 	leg->SetTextFont(42);
 	leg->SetFillStyle(0);
-	leg->AddEntry(frame->findObject(dataName), "Signal MC", "lp");
-	leg->AddEntry(frame->findObject(sigName), "Signal PDF", "f");
+	leg->AddEntry(frame->findObject(dataName), kind + " MC", "lp");
+	leg->AddEntry(frame->findObject(sigName), kind + " PDF", "f");
 	leg->Draw();
 }
 
@@ -338,11 +389,20 @@ void DrawPulls(TPad* p2, RooPlot* frame, const TreeSetup& setup, RooRealVar* mas
 	zero->Draw("same");
 }
 
-// Draws one data fit as roofitB.h draws it: data, total model, signal (filled), combinatorial background,
-// partially reconstructed B (ntKp, when ERFC is not empty), the fitted parameters and the pulls. Leaves the upper
-// pad current and returns the chi2/ndf of the total model with NFLOAT parameters.
-double DrawDataFit(TCanvas* c, const TString& tree, RooRealVar* mass, RooDataSet* data, RooAbsPdf* model,
-                   const RooArgSet& sig, const RooArgSet& bkg, const RooArgSet& erfc, int nFloat, int nMassBins)
+// The chi2 of one data fit: chi2/ndf of the year with its NFLOAT floating parameters (RooPlot::chiSquare), and the sum
+// of the squared pulls and the number of bins entering it (the non-empty mass bins), from which the chi2 of the
+// combined fit adds up over the years
+struct FitChi2 {
+	double perNdf = -1.0;
+	double sum = 0.0;
+	int nBins = 0;
+};
+
+// Draws one data fit as roofitB.h draws it: data, total model, signal (filled; B0: its right tag), combinatorial background,
+// partially reconstructed B (ntKp, when ERFC is not empty), B0 wrong tag (filled, when WT is not empty), the fitted parameters
+// and the pulls. Leaves the upper pad current and returns the chi2 of the total model.
+FitChi2 DrawDataFit(TCanvas* c, const TString& tree, RooRealVar* mass, RooDataSet* data, RooAbsPdf* model,
+                   const RooArgSet& sig, const RooArgSet& bkg, const RooArgSet& erfc, const RooArgSet& wt, int nFloat, int nMassBins)
 {
 	static int nDrawn = 0;
 	++nDrawn;
@@ -353,22 +413,38 @@ double DrawDataFit(TCanvas* c, const TString& tree, RooRealVar* mass, RooDataSet
 
 	const TString dataName = Form("ds_cut_%d", nDrawn), modelName = Form("model_%d", nDrawn);
 	const TString sigName = Form("sig_%d", nDrawn), bkgName = Form("bkg_%d", nDrawn), erfcName = Form("erfc_%d", nDrawn);
+	const TString wtName = Form("wt_%d", nDrawn);
 	data->plotOn(frame, Name(dataName), Binning(nMassBins), MarkerSize(0.5), MarkerStyle(8), MarkerColor(1), LineColor(1), LineWidth(1));
 	model->plotOn(frame, Name(modelName), Range("all"), NormRange("all"), Precision(1e-6), DrawOption("L"), LineColor(2), LineWidth(1));
 	model->plotOn(frame, Name(sigName), Components(sig), DrawOption("LF"), FillStyle(3002), FillColor(signalColor), LineStyle(7),
 	              LineColor(signalColor), LineWidth(1));
 	if (erfc.getSize() > 0) model->plotOn(frame, Name(erfcName), Components(erfc), Range("all"), NormRange("all"), LineColor(kGreen + 3),
 	                                      LineStyle(9), LineWidth(2), DrawOption("L"));
+	if (wt.getSize() > 0) model->plotOn(frame, Name(wtName), Components(wt), DrawOption("LF"), FillStyle(3002), FillColor(kYellow + 1),
+	                                    LineStyle(7), LineColor(kYellow + 1), LineWidth(1));
 	model->plotOn(frame, Name(bkgName), Components(bkg), Range("all"), NormRange("all"), Precision(1e-6), DrawOption("L"), LineStyle(7),
 	              LineColor(4), LineWidth(1));
-	double chi2 = frame->chiSquare(modelName, dataName, nFloat);
-	if (!std::isfinite(chi2) || chi2 < 0) chi2 = -1.0;
-	model->paramOn(frame, Layout(0.18, 0.48, 0.78), Format("NEU", AutoPrecision(2)));
-	frame->getAttFill()->SetFillStyle(0);  // the box of the parameters, the last item of the frame
-	frame->getAttLine()->SetLineWidth(0);
+	FitChi2 chi2;
+	chi2.perNdf = frame->chiSquare(modelName, dataName, nFloat);
+	if (!std::isfinite(chi2.perNdf) || chi2.perNdf < 0) chi2.perNdf = -1.0;
+	// the sum of RooCurve::chiSquare before its division by the ndf: the bins inside the curve with data, the pull against
+	// the curve averaged over the bin, with the data error on the side of the curve
+	RooCurve* curve = frame->getCurve(modelName);
+	RooHist* hist = frame->getHist(dataName);
+	const double xStart = curve->GetPointX(0), xStop = curve->GetPointX(curve->GetN() - 1);
+	for (int k = 0; k < hist->GetN(); ++k) {
+		const double x = hist->GetPointX(k), y = hist->GetPointY(k);
+		if (x < xStart || x > xStop || y == 0) continue;
+		const double avg = curve->average(x - hist->GetErrorXlow(k), x + hist->GetErrorXhigh(k));
+		const double pull = (y > avg) ? (y - avg) / hist->GetErrorYlow(k) : (y - avg) / hist->GetErrorYhigh(k);
+		chi2.sum += pull * pull;
+		++chi2.nBins;
+	}
+	const double legBottom = 0.78 - 0.045 * (4 + erfc.getSize() + wt.getSize());
+	FitColumns(frame, p1, model, dataName, legBottom, true, 0.47);
 	frame->Draw();
 
-	TLegend* leg = new TLegend(0.67, 0.60, 0.91, 0.90, NULL, "brNDC");
+	TLegend* leg = new TLegend(0.17, legBottom, 0.45, 0.78, NULL, "brNDC");
 	leg->SetBorderSize(0);
 	leg->SetFillStyle(0);
 	leg->SetTextSize(0.035);
@@ -376,8 +452,9 @@ double DrawDataFit(TCanvas* c, const TString& tree, RooRealVar* mass, RooDataSet
 	leg->AddEntry(frame->findObject(dataName), "Data", "LEP");
 	leg->AddEntry(frame->findObject(modelName), "Fit Model", "l");
 	leg->AddEntry(frame->findObject(bkgName), " Comb. Bkg.", "l");
-	leg->AddEntry(frame->findObject(sigName), setup.decay, "f");
+	leg->AddEntry(frame->findObject(sigName), setup.decay + (wt.getSize() > 0 ? " (RT)" : ""), "f");
 	if (erfc.getSize() > 0) leg->AddEntry(frame->findObject(erfcName), " B #rightarrow J/#psi X", "l");
+	if (wt.getSize() > 0) leg->AddEntry(frame->findObject(wtName), " B^{0}, K#leftrightarrow#pi swap (WT)", "f");
 	leg->Draw();
 
 	DrawPulls(p2, frame, setup, mass, dataName, modelName);
@@ -389,11 +466,11 @@ double DrawDataFit(TCanvas* c, const TString& tree, RooRealVar* mass, RooDataSet
 // model is normalized to the yields of that year. The plot shows the data of all years summed, the combined fit (the
 // sum of the yearly fits, red, drawn above everything), the signal of every year (dashed, PbPb23 orange, PbPb24
 // yellowish, ...) and the background of all years (combinatorial and partially reconstructed B, dashed blue), with the
-// line styles of the plot of each year, and the pulls of the summed data against the combined fit. Leaves the upper pad current and returns the chi2/ndf of the combined fit with NFLOAT
-// parameters (the floating parameters of the combined fit).
-double DrawAddUpFit(TCanvas* c, const TString& tree, RooRealVar* mass, RooDataSet* data, const std::vector<RooAbsPdf*>& yearModels,
-                    const std::vector<RooAbsPdf*>& yearSignals, const RooArgSet& backgrounds, const std::vector<TString>& years,
-                    int nFloat, int nMassBins)
+// line styles of the plot of each year, and the pulls of the summed data against the combined fit. Leaves the upper pad
+// current.
+void DrawAddUpFit(TCanvas* c, const TString& tree, RooRealVar* mass, RooDataSet* data, const std::vector<RooAbsPdf*>& yearModels,
+                  const std::vector<RooAbsPdf*>& yearSignals, const RooArgSet& backgrounds, const std::vector<TString>& years,
+                  int nMassBins)
 {
 	static int nDrawn = 0;
 	++nDrawn;
@@ -414,11 +491,11 @@ double DrawAddUpFit(TCanvas* c, const TString& tree, RooRealVar* mass, RooDataSe
 		                 Precision(1e-6), DrawOption("L"), LineColor(signalColors[k % 4]), LineStyle(7), LineWidth(2));
 	}
 	sumModel->plotOn(frame, Name(sumName), Range("all"), NormRange("all"), Precision(1e-6), DrawOption("L"), LineColor(2), LineWidth(2));
-	double chi2 = frame->chiSquare(sumName, dataName, nFloat);
-	if (!std::isfinite(chi2) || chi2 < 0) chi2 = -1.0;
+	const double legBottom = 0.78 - 0.045 * (3 + years.size());
+	FitColumns(frame, p1, sumModel, dataName, legBottom, false, 0.47);
 	frame->Draw();
 
-	TLegend* leg = new TLegend(0.60, 0.75 - 0.05 * years.size(), 0.91, 0.90, NULL, "brNDC");
+	TLegend* leg = new TLegend(0.17, legBottom, 0.45, 0.78, NULL, "brNDC");
 	leg->SetBorderSize(0);
 	leg->SetFillStyle(0);
 	leg->SetTextSize(0.035);
@@ -431,25 +508,25 @@ double DrawAddUpFit(TCanvas* c, const TString& tree, RooRealVar* mass, RooDataSe
 
 	DrawPulls(p2, frame, setup, mass, dataName, sumName);
 	p1->cd();
-	return chi2;
 }
 
-// The labels roofitB.C draws on a data fit, in the current pad: particle, chi2/ndf, analysis bin, signal yield, the
-// model variation (when not empty) and the significance (when not empty).
-void DrawFitLabels(const TString& tree, const TString& var, double low, double high, double chi2, double yield,
+// The labels roofitB.C draws on a data fit, in the current pad: particle, integrated luminosity LUMI (nb^-1), chi2/ndf,
+// analysis bin, signal yield, the model variation (when not empty) and the significance (when not empty).
+void DrawFitLabels(const TString& tree, const TString& var, double low, double high, double lumi, double chi2, double yield,
                    double yieldError, const TString& variation, const TString& significance)
 {
 	setupLABELS(new TLatex(0.2, 0.85, FitParticleLabel(tree, true)), 0.060, true);
-	setupLABELS(new TLatex(0.68, 0.55, Form("#chi^{2}/ndf = %.2f", chi2)));
-	setupLABELS(new TLatex(0.68, 0.50, Form("%.1f #leq %s < %.1f", low, FitVarLabel(var).Data(), high)));
-	setupLABELS(new TLatex(0.68, 0.45, Form("Y_{s} = %.0f #pm %.0f", yield, yieldError)));
-	if (variation != "") setupLABELS(new TLatex(0.68, 0.40, Form("(%s)", variation.Data())), 0.030);
-	if (significance != "") setupLABELS(new TLatex(0.68, 0.35, significance), 0.035);
+	setupLABELS(new TLatex(0.68, 0.74, Form("#font[12]{L} = %g nb^{-1}", lumi)));
+	setupLABELS(new TLatex(0.68, 0.69, Form("#chi^{2}/ndf = %.2f", chi2)));
+	setupLABELS(new TLatex(0.68, 0.64, Form("%.1f #leq %s < %.1f", low, FitVarLabel(var).Data(), high)));
+	setupLABELS(new TLatex(0.68, 0.59, Form("Y_{s} = %.0f #pm %.0f", yield, yieldError)));
+	if (variation != "") setupLABELS(new TLatex(0.68, 0.54, Form("(%s)", variation.Data())), 0.030);
+	if (significance != "") setupLABELS(new TLatex(0.68, 0.49, significance), 0.035);
 }
 
-// One simultaneous fit of one analysis bin: the signal shape from the MC of all years (one simultaneous MC fit, one
-// shape and per-year normalizations), then the data of all years with the shape fixed and everything but the yields
-// common to all years.
+// One simultaneous fit of one analysis bin: the signal shape of every year from its MC (one simultaneous MC fit, the
+// mean common), then the data of all years with the shapes fixed and only the signal mean (fixed to the MC one, except
+// in the variation "floating") and the ntKp erfc shape common to all years. The width scale of a year floats.
 struct CombinedFit {
 	std::vector<YearModel> years;
 	RooSimultaneous* sim = nullptr;
@@ -466,7 +543,7 @@ CombinedFit FitCombined(const TString& tree, int bin, const TString& sigCode, co
                         RooDataSet* combData, RooDataSet* combMC)
 {
 	CombinedFit f;
-	std::map<TString, RooRealVar*> pool;
+	std::map<TString, RooAbsArg*> pool;
 	const TString code = sigCode + bkgCode;
 	f.sim = new RooSimultaneous(Form("simPdf%d_%s", bin, code.Data()), "", *cat);
 	f.simMC = new RooSimultaneous(Form("simPdfMC%d_%s", bin, code.Data()), "", *cat);
@@ -479,15 +556,29 @@ CombinedFit FitCombined(const TString& tree, int bin, const TString& sigCode, co
 		for (RooRealVar* p : f.years[y].pars) allPars.add(*p, true);
 	}
 
-	f.resultMC = f.simMC->fitTo(*combMC, Save(), Extended(), Range("signal"), SumW2Error(true));
+	std::unique_ptr<RooAbsData> combRT(combMC->reduce("Bgen != 41000"));
+	// vectorized evaluation (cpu): same minimum as the legacy one, ~30x faster; the weighted MC takes the asymptotic
+	// errors (SumW2Error fails with it in ROOT 6.30, and gave ~sqrt(sum w) instead of ~sqrt(sum w^2) before) (2026-11-22)
+	f.resultMC = f.simMC->fitTo(*combRT, Save(), Extended(), Range("signal"), AsymptoticError(true), EvalBackend("cpu"));
+	// B0: the WT shape of every year on its WT MC, at the (common) mean of the right-tag MC fit
+	if (GetTreeSetup(tree).wrongTag) {
+		f.years[0].mean->setConstant(true);
+		for (size_t y = 0; y < years.size(); ++y) {
+			std::unique_ptr<RooAbsData> wt(mc[y]->reduce("Bgen == 41000"));
+			f.years[y].sigWT->fitTo(*wt, AsymptoticError(true), EvalBackend("cpu"));
+		}
+		f.years[0].mean->setConstant(false);
+	}
 	f.mcValues = static_cast<RooArgSet*>(allPars.snapshot());
 
-	for (YearModel& m : f.years) {
+	for (size_t y = 0; y < years.size(); ++y) {
+		YearModel& m = f.years[y];
 		for (RooRealVar* p : m.shapePars) p->setConstant(true);
-		if (sigCode == "fixed") m.mean->setConstant(true);
+		// the mean keeps the value of the MC fit in every case but the systematic variation "floating" (GetSignalSystematicModels)
+		if (sigCode != "floating") m.mean->setConstant(true);
 		m.scale->setConstant(false);
 	}
-	f.result = f.sim->fitTo(*combData, Save(), Extended(true), Range("all"));
+	f.result = f.sim->fitTo(*combData, Save(), Extended(true), Range("all"), EvalBackend("cpu"));
 	f.result->Print("v");
 	f.dataValues = static_cast<RooArgSet*>(allPars.snapshot());
 	return f;

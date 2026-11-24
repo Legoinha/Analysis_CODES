@@ -4,9 +4,12 @@ set -euo pipefail
 # Usage:
 #   bash run_prompt_plus_NP_Validation.sh <X3872|PSI2S> <system>
 #
+# system: ppRef, one PbPb year (PbPb23, PbPb24, PbPb25) or PbPb2325, the systems listed in ../aux_nonPrompt.h.
+# The outputs of a system go to <system>/<tree>/{prompt,nonprompt,inclusive} and ../../Validation/Compare_<system>/.
+#
 # Required beforehand: the inclusive and B-enriched fits, followed by
 # ../run_nonPrompt.sh to produce the measured inclusive nonprompt fraction.
-# Every comparison applies pThatreweight to every MC entry. Prompt and
+# Every comparison applies the MC weight of the fits (mcWeight) to every MC entry. Prompt and
 # nonprompt comparisons use complementary lxy selections read from the
 # fraction metadata; the inclusive comparison uses their measured mixture.
 
