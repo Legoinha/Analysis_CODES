@@ -2,22 +2,30 @@
 """Feature study for the classifiers of every case (ML_selection/settings.py): fixed input sets, each with
 its trimmed version.
 
-A study is one method (xgb, nn, tmva) on one case "<tree>/<year>" (ntmix/PbPb23, ntKp/ppRef, ...). The
-central figure of merit (CENTRAL_FOM = auc, or --fom: auc, sigeff, pauc or punzi) tunes every candidate; all
+A study is one method (xgb, nn, or nn_<loss>: the NN with another training loss, settings.NN_LOSSES, or svm, qsvm, vqc:
+the networks of methods/ML_qml, settings.QML_METHODS) on one case
+"<tree>/<year>" (ntmix/PbPb23, ntKp/ppRef, ...). The
+central figure of merit (CENTRAL_FOM = punzi, or --fom: auc, sigeff, pauc or punzi) tunes every candidate; all
 four FOMs are recorded for every model. The studies live in ML_selection/feature_study/<tree>/<year>/<method>/
 (--study-dir for another folder); with ML_VARIANT=<variant> (methods/ML_common/ml_samples.py) a test
 variant's studies live in <tree>/<year>_<variant>/ and read the skims of skims/<tree>/<year>_<variant>/.
 
-A candidate is one set of inputs, tuned by N_JOBS condor jobs of N_TRIALS Optuna trials each (a
-TMVA job is one random draw from the RANDOM_* ranges of TMVA_config.h, with every tree count
-evaluated). Its best passing trial (an NN or XGB trial must also not sculpt the mass, NN_optuna.py and
-XGB_optuna.py) is refitted
+A candidate is one set of inputs, tuned by N_JOBS condor jobs of N_TRIALS Optuna trials each (scan_history.pdf: every
+trial, and whether more would help); in a case with
+fixed_training (settings.py: the per-year X(3872) rounds of 2026-12-04 to 2026-12-06) there is no scan,
+and every candidate is the refit of the fixed training of its method (settings.FIXED_XGB / FIXED_NN, the models of
+CWoLa), on the mass-decorrelated inputs of the case. Its best passing trial (the overtraining test, the AUC gap of ml_fom.evaluate; since 2026-12-02 the
+KS p-values and the sculpting of a trial are only recorded) is refitted
 once as settings.K_FOLDS fold models, and ml_fom.study_metrics measures the refit from its scores file, with
-the importance of every input (XGB: mean |SHAP|, NN and TMVA: the validation AUC drop when the input is
-shuffled). The NN trains with the mass penalty (settings.DISCO_LAMBDAS, its lambda scanned), XGBoost without.
+the importance of every input (XGB: mean |SHAP|, NN: the validation AUC drop when the input is
+shuffled). The NN trains with the mass penalty (settings.DISCO_LAMBDAS, its lambda scanned and chosen by the
+FOM; 0 since 2026-12-07), XGBoost without. A measured candidate is ok, or refit_overtrained when a fold model of its refit fails the
+AUC gap against its validation and test folds; no_passing_trial when every trial failed the AUC gap, refit_failed
+when the refit job was lost. The sculpting is a crosscheck (sculpting.pdf, score_vs_mass.pdf, "sculpting flag" in
+status), as are the KS p-values.
 
 fullPOOL, the candidates
-  all              every feature of the pool of the case at once
+  all              every feature of the pool of the case at once (none when the case has no pool)
   production       the production inputs (settings.FEATURES of the case), the reference, unless they are the
                    inputs of all (not in a pT-bin study)
   <set>            every fixed input set of the case (settings.FEATURE_SETS of the tree, or the case's sets)
@@ -31,16 +39,17 @@ in <method>/pt<low>to<high>/, everything above with only the candidates of the b
 without the production reference. The jobs of all bins of a study go into one cluster per pass.
 
 When the setup changes (pool, sets, production inputs, folds, mass penalty, budget, pre-cut, skims, training
-sidebands, overtraining test), a study removes its jobs and results and starts again. A change of the trimming
-rule alone keeps the full sets: every <name>/trimmed whose inputs change starts again. A change of the FOM
-settings or of SCULPT_SIGMA only measures the candidates again from their stored scores.
+sidebands, overtraining test: MAX_AUC_GAP, AUC_GAP_SIGMA), a study removes its jobs and results and starts again. A
+change of the trimming rule alone keeps the full sets: every <name>/trimmed whose inputs change starts again. New sets
+alone (the existing ones unchanged) keep every candidate and only add theirs. A change of the FOM
+settings (KS_PVALUE_MIN included) or of SCULPT_SIGMA only measures the candidates again from their stored scores.
 
 Layout: feature_study/<tree>/<year>/<method>/ (pT bins: pt_bins.json, and all of it in pt<low>to<high>/)
   study.json                  settings
   fullPOOL/<name>/            a candidate: candidate.json, scan/, best.json, refit/, metrics.json
                               refit/: the fold models, training_report.root, scores.root, the trainer's plots
                               (ROC, scores, importance, history), sculpting.pdf, mass_punzi_cut.pdf,
-                              mass_punzi_cut_1percent_cut.pdf, punzi.pdf, pt_dependence.pdf
+                              mass_punzi_cut_1percent_cut.pdf, punzi.pdf, pt_dependence.pdf, score_vs_mass.pdf
   fullPOOL/<name>/trimmed/    its trimmed version, the same, with comparison.json and comparison.pdf
   summary.json, summary.pdf   every candidate and its trimmed version side by side
 
@@ -100,18 +109,24 @@ from ml_samples import settings
 
 # The pool, the production inputs and the sets of each tree are in settings.py (POOL, FEATURES,
 # FEATURE_SETS, or the case's own), with the folds, the mass penalty and SCULPT_SIGMA.
-CENTRAL_FOM = "auc"            # default of --fom: auc, sigeff, pauc or punzi (ml_fom.FOMS)
+CENTRAL_FOM = "punzi"          # default of --fom: auc, sigeff, pauc or punzi (ml_fom.FOMS); punzi since 2026-12-07 (user):
+                               # the trials are chosen by the FOM that chooses the cut
 IMPORTANCE_CUMULATIVE = 0.90 # <name>/trimmed: the inputs of <name> in decreasing importance up to the one
                              # reaching 90% of it
 TRIM = True                  # <name>/trimmed candidates; --no-trim (advance, run) turns them off
-N_JOBS = 100                 # scan jobs per candidate
-N_TRIALS = 1                 # Optuna trials per job (xgb, nn): 100 jobs x 1 trial, 100 independent
-                             # random draws per candidate, like TMVA
+N_JOBS = 1                   # scan jobs per candidate
+N_TRIALS = 50                # Optuna trials per job (user 2026-12-07: 50, 25 at first; 100 jobs x 1 trial before): one TPE
+                             # study per candidate, its first 10 trials random, then guided, the NN pruning the trials
+                             # whose validation FOM falls below the median of the others at the same epoch;
+                             # scan_history.pdf shows whether more trials would help
 MEASURE_WORKERS = 8          # candidates measured in parallel when the FOM settings change
 MAX_RESUBMITS = 1            # a job that ends without output is resubmitted this many times
 STALE_HOURS = 72             # a job still without output or end event after this is taken as lost
 POLL_MINUTES = 10            # run: time between two passes
 STUDY_DIR = SELECTION_DIR / "feature_study"
+# The fixed training of a method (settings.py; the cases with fixed_training): the hyperparameters of its every candidate.
+FIXED = {"xgb": {**settings.FIXED_XGB, "n_rounds": settings.FIXED_XGB_ROUNDS, "early_stopping": settings.FIXED_XGB_EARLY_STOPPING},
+         "nn": {**settings.FIXED_NN, "max_epochs": settings.FIXED_NN_EPOCHS, "monitor": "loss"}}
 CONDOR_SETUP = "module load lxbatch/eossubmit >/dev/null 2>&1; "
 
 COMMON_FILES = [SELECTION_DIR / "methods" / "ML_common" / name
@@ -119,21 +134,28 @@ COMMON_FILES = [SELECTION_DIR / "methods" / "ML_common" / name
 METHODS = {
     "xgb": {
         "dir": SELECTION_DIR / "methods" / "ML_xgboost", "executable": "run_optuna_batch.sh",
-        "scan": "XGB_optuna.py", "train": "XGB_train.py", "summary": "summary_{seed}.json", "scan_args": [],
-        "cpus": 4, "memory": "8 GB", "flavour": "workday",
+        "scan": "XGB_optuna.py", "train": "XGB_train.py", "summary": "summary_{seed}.json",
+        "scan_args": ["--timeout-hours", "20"],   # the job still writes its summary inside "tomorrow" (24 h)
+        "cpus": 4, "memory": "8 GB", "flavour": "tomorrow",
     },
-    "nn": {
+    # The NN once per training loss (settings.NN_LOSSES): nn (bce) and nn_<loss>; the refit reads the loss from the summary.
+    **{"nn" if loss == "bce" else f"nn_{loss}": {
         "dir": SELECTION_DIR / "methods" / "ML_pytorch", "executable": "run_nn_batch.sh",
         "scan": "NN_optuna.py", "train": "NN_train.py", "summary": "summary_{seed}.json",
-        "scan_args": ["--timeout-hours", "6"],   # the job still writes its summary inside "workday"
-        "cpus": 4, "memory": "8 GB", "flavour": "workday",
-    },
-    "tmva": {
-        "dir": SELECTION_DIR / "methods" / "ML_tmva", "executable": "run_tmva.sh",
-        "scan": "TMVA_optimize.C", "train": "TMVA_train.C", "summary": "summary_job_{seed}.root", "scan_args": [],
-        "headers": ["TMVA_config.h", "TMVA_common.h", "TMVA_decorrelation.h", "ml_settings.h"],
-        "cpus": 1, "memory": "10 GB", "flavour": "tomorrow",   # TMVA holds every sideband candidate: B0 ~7.5 GB
-    },
+        "scan_args": ["--timeout-hours", "20", "--loss", loss],   # the job still writes its summary inside "tomorrow" (24 h)
+        "cpus": 4, "memory": "8 GB", "flavour": "tomorrow",
+    } for loss in settings.NN_LOSSES},
+    # The networks of ML_qml (settings.QML_METHODS), scanned and refitted by the NN scripts with --architecture, with Qiskit
+    # from the venv of ML_qml/run_qml_batch.sh; their jobs also get ML_qml/qml_architectures.py (modules).
+    **{method: {
+        "dir": SELECTION_DIR / "methods" / "ML_pytorch", "executable": SELECTION_DIR / "methods" / "ML_qml" / "run_qml_batch.sh",
+        "scan": "NN_optuna.py", "train": "NN_train.py", "summary": "summary_{seed}.json",
+        "scan_args": ["--timeout-hours", "20", "--architecture", method],
+        "modules": [SELECTION_DIR / "methods" / "ML_qml" / "qml_architectures.py"],
+        # 8 GB: the largest VQC trains a batch of 16384 in 2.6 GB since the malloc fix of run_qml_batch.sh (2026-12-07; it
+        # took 16.8 GB and more before, 24 GB were requested for a day).
+        "cpus": 4, "memory": "8 GB", "flavour": "tomorrow",
+    } for method in settings.QML_METHODS},
 }
 
 
@@ -282,31 +304,21 @@ class Candidate:
         print(f"  scan closed: {len(procs)} running jobs removed")
 
     def best_trial(self):
-        """Best passing trial over the finished scan jobs (None if none passed), and totals."""
+        """Best passing trial over the finished scan jobs (None if none passed), and totals. A case with fixed_training
+        has no scan (0 jobs): its trial is the fixed training of the method (settings.FIXED_XGB / FIXED_NN)."""
         best, totals = None, {"jobs_with_output": 0, "trials": 0, "rejected_overtraining": 0}
+        if self.case["fixed_training"]:
+            return {"job": None, "summary": None, "value": None, "params": FIXED[self.method]}, totals
         for seed in range(self.info["jobs"]):
             path = self.scan_dir / METHODS[self.method]["summary"].format(seed=seed)
             if not path.exists():
                 continue
             totals["jobs_with_output"] += 1
-            if self.method == "tmva":
-                with uproot.open(path) as f:
-                    rows = f["trial"].arrays(library="np")
-                totals["trials"] += len(rows["objective"])
-                totals["rejected_overtraining"] += int(np.sum(rows["passed"] == 0))
-                for i in np.flatnonzero(rows["passed"] == 1):
-                    if best is None or rows["objective"][i] > best["value"]:
-                        best = {"job": seed, "summary": path.name, "value": float(rows["objective"][i]),
-                                "params": {k: to_json(rows[k][i]) for k in (
-                                    "n_trees", "max_depth", "shrinkage", "bagged_sample_fraction",
-                                    "min_node_size_percent", "n_cuts")}}
-            else:
-                summary = read_json(path)
-                totals["trials"] += summary["n_trials"]
-                totals["rejected_overtraining"] += summary["n_rejected_overtraining"]
-                if summary["best_value"] is not None and (best is None or summary["best_value"] > best["value"]):
-                    best = {"job": seed, "summary": path.name, "value": summary["best_value"],
-                            "params": summary["best_params"]}
+            summary = read_json(path)
+            totals["trials"] += summary["n_trials"]
+            totals["rejected_overtraining"] += summary["n_rejected_overtraining"]
+            if summary["best_value"] is not None and (best is None or summary["best_value"] > best["value"]):
+                best = {"job": seed, "summary": path.name, "value": summary["best_value"], "params": summary["best_params"]}
         return best, totals
 
     # ---- refit ----------------------------------------------------------------
@@ -330,15 +342,27 @@ class Candidate:
         return read_json(self.path / "metrics.json")
 
     def measure(self, best, totals):
-        """metrics.json and the plots from the refit's scores file. TMVA's own output
-        (tmva_training.root) only repeats what scores.root holds, so it is removed."""
+        """metrics.json and the plots from the refit's scores file; scan_history.pdf from the scan (none for the fixed
+        training)."""
         refit = self.path / "refit"
         scores = ml_fom.read_scores(refit / "scores.root")
         metrics = ml_fom.study_metrics(scores, self.case)
         status = "ok" if metrics["overtraining"]["passed"] else "refit_overtrained"
         write_json(self.path / "metrics.json", {**self.record(status, best, totals), "metrics": metrics})
         self.plot(scores, metrics)
-        (refit / "tmva_training.root").unlink(missing_ok=True)
+        if best["summary"]:
+            trials = self.scan_trials()
+            ml_plots.scan_history(trials, self.info["fom"], self.path / "scan_history.pdf",
+                                  f"{self.name}, {self.method}: {len(trials)} trials", self.case)
+
+    def scan_trials(self):
+        """Every trial of the scan in the order they ran, job after job: from scan/trials.json once compacted, else from
+        the job summaries."""
+        compacted = self.scan_dir / "trials.json"
+        jobs = (list(read_json(compacted).values()) if compacted.exists() else
+                [read_json(path) for seed in range(self.info["jobs"])
+                 if (path := self.scan_dir / METHODS[self.method]["summary"].format(seed=seed)).exists()])
+        return [trial for job in jobs for trial in job["trials"]]
 
     def compact_scan(self):
         """After the measurement only the best scan job is needed (the refit reads its summary): the results
@@ -352,12 +376,8 @@ class Candidate:
             path = self.scan_dir / METHODS[self.method]["summary"].format(seed=seed)
             if not path.exists():
                 continue
-            if self.method == "tmva":
-                with uproot.open(path) as f:
-                    trials[seed] = {k: v.tolist() for k, v in f["trial"].arrays(library="np").items()}
-            else:
-                summary = read_json(path)
-                trials[seed] = {k: summary[k] for k in ("best_value", "best_params", "n_trials", "trials")}
+            summary = read_json(path)
+            trials[seed] = {k: summary[k] for k in ("best_value", "best_params", "n_trials", "trials")}
             if best is None or path.name != best["summary"]:
                 path.unlink()
         write_json(self.scan_dir / "trials.json", trials)
@@ -365,20 +385,19 @@ class Candidate:
         (self.scan_dir / "condor.log").unlink(missing_ok=True)
 
     def plot(self, scores, metrics):
-        """refit/sculpting.pdf, mass_punzi_cut.pdf, mass_punzi_cut_1percent_cut.pdf, punzi.pdf and pt_dependence.pdf
-        (ML_common/ml_plots.py)."""
+        """refit/sculpting.pdf, mass_punzi_cut.pdf, mass_punzi_cut_1percent_cut.pdf, punzi.pdf, pt_dependence.pdf and
+        score_vs_mass.pdf (ML_common/ml_plots.py)."""
         refit = self.path / "refit"
         data = scores["sculpt"]["bmass"], scores["sculpt"]["score"]
         ml_plots.sculpting(*data, metrics["sculpting"], refit / "sculpting.pdf", "DATA, each candidate by the model of its fold", self.case)
         v, wp = metrics["validation"], metrics["working_point"]
-        title = (f"DATA at the Punzi-optimal cut (signal eff. {wp['signal_eff']:.3f}, "
-                 f"background eff. {wp['background_eff']:.4f})")
-        ml_plots.punzi_mass(*data, v["working_point"], refit / "mass_punzi_cut.pdf", title, self.case)
-        ml_plots.punzi_mass(*data, v["working_point"], refit / "mass_punzi_cut_1percent_cut.pdf", title, self.case,
+        ml_plots.punzi_mass(*data, v["working_point"], refit / "mass_punzi_cut.pdf", self.case)
+        ml_plots.punzi_mass(*data, v["working_point"], refit / "mass_punzi_cut_1percent_cut.pdf", self.case,
                             ml_plots.fine_variations(data[1], v["working_point"]))
         ml_plots.punzi(scores, metrics["window_background"], v["working_point"], refit / "punzi.pdf",
                        f"Punzi FOM {wp['punzi']:.5f}", self.case)
         ml_plots.pt_dependence(metrics, refit / "pt_dependence.pdf", f"{self.name}: efficiencies at the working point", self.case)
+        ml_plots.score_vs_mass(*data, v["working_point"], refit / "score_vs_mass.pdf", f"{self.name}: score of the DATA vs Bmass", self.case)
 
     def record(self, status, best, totals):
         return {"name": self.name, "features": self.features, "base_features": self.info["base_features"],
@@ -393,7 +412,8 @@ class Candidate:
         return abs(s["R_gap"] - 1.0) / s["R_gap_error"]
 
     def sculpts(self):
-        """R_gap at the working point more than SCULPT_SIGMA sigma or SCULPT_MAX_DEVIATION from 1."""
+        """R_gap at the working point more than SCULPT_SIGMA sigma or SCULPT_MAX_DEVIATION from 1: a flag in status,
+        it rejects nothing."""
         r_gap = self.metrics["metrics"]["sculpting"]["working_point"]["R_gap"]
         return self.sculpting_pull() > settings.SCULPT_SIGMA or abs(r_gap - 1.0) > settings.SCULPT_MAX_DEVIATION
 
@@ -403,8 +423,9 @@ class Candidate:
             if m["status"] != "ok":
                 return m["status"]
             text = f"{CENTRAL_FOM} {m['metrics']['validation'][CENTRAL_FOM]:.4g} +- {m['metrics']['validation']['errors'][CENTRAL_FOM]:.2g}"
-            r_gap = m["metrics"]["sculpting"]["working_point"]["R_gap"]
-            return text + f", sculpting (R_gap {r_gap:.3g}, {self.sculpting_pull():.1f} sigma from 1)" if self.sculpts() else text
+            wp = m["metrics"]["working_point"]
+            text += f", excess {wp['excess']:.0f} +- {wp['excess_error']:.0f}"
+            return text + ", sculpting flag" if self.sculpts() else text
         scan = self.scan_status()
         text = f"scan {len(scan['done'])}/{self.info['jobs']}"
         if scan["lost"]:
@@ -428,15 +449,6 @@ def scan_command(cand, seed, local):
     else:
         script, summary = m["scan"], m["summary"].format(seed="$(seed)")
         seed_text, trials, features = "$(seed)", "$(trials)", "$(features)"
-    if cand.method == "tmva":
-        env = {"ML_CASE": cand.sample, "ML_FOM": cand.info["fom"], "ML_JOB": seed_text, "ML_RANDOM_SEARCH": "1",
-               "ML_FEATURES": features, "ML_SUMMARY_PATH": summary}
-        if not local:
-            return ["-l", "-b", "-q", script], env
-        call = script
-        if cand.info["max_signal"]:
-            call = f'{script}("{cand.sample}","{cand.info["fom"]}",{seed},{cand.info["max_signal"]},{cand.info["max_background"]})'
-        return ["root", "-l", "-b", "-q", call], env
     argv = [script, "--case", cand.sample, "--fom", cand.info["fom"], "--trials", trials, "--seed", seed_text,
             "--features", features, "--summary-path", summary] + m["scan_args"]
     if cand.info["pt_range"]:
@@ -451,21 +463,10 @@ def refit_command(cand, best, local):
     script = str(m["dir"] / m["train"]) if local else m["train"]
     refit = str(cand.path / "refit") if local else "refit"
     features = ",".join(cand.features) if local else "$(features)"
-    if cand.method == "tmva":
-        env = {"ML_CASE": cand.sample, "ML_FOM": cand.info["fom"], "ML_USE_OPTIMIZED": "1",
-               # Batch: only the best job's summary is transferred (condor on EOS cannot transfer a
-               # folder); the best passing point in it is the best of the whole scan.
-               "ML_OPTIMIZATION_DIR": str(cand.scan_dir) if local else ".",
-               "ML_OUTPUT_DIR": refit, "ML_FEATURES": features}
-        if not local:
-            return ["-l", "-b", "-q", script], env
-        call = script
-        if cand.info["max_signal"]:
-            call = f'{script}("{cand.sample}","{cand.info["fom"]}",{cand.info["max_signal"]},{cand.info["max_background"]})'
-        return ["root", "-l", "-b", "-q", call], env
-    params = str(cand.scan_dir / best["summary"]) if local else "$(params)"
-    argv = [script, "--case", cand.sample, "--fom", cand.info["fom"], "--features", features,
-            "--params-json", params, "--output-dir", refit]
+    # The summary of the best scan job; none for the fixed training, which the trainer takes from the case.
+    params = ([] if cand.case["fixed_training"] else
+              ["--params-json", str(cand.scan_dir / best["summary"]) if local else "$(params)"])
+    argv = [script, "--case", cand.sample, "--fom", cand.info["fom"], "--features", features] + params + ["--output-dir", refit]
     if cand.info["pt_range"]:
         argv += ["--pt-range"] + (["{:g}".format(b) for b in cand.info["pt_range"]] if local else ["$(pt_low)", "$(pt_high)"])
     if local and cand.info["max_signal"]:
@@ -503,13 +504,10 @@ def submit_file(method, argv, env, inputs, outputs, initialdir, log, output, err
 
 
 def method_inputs(method, script):
-    """The files a job of `script` needs: with the TMVA headers, or with the trainer that the scan
-    imports and ML_common."""
+    """The files a job of `script` needs: with the trainer that the scan imports, ML_common and the modules of the method."""
     m = METHODS[method]
-    if method == "tmva":
-        return [str(m["dir"] / script)] + [str(m["dir"] / h) for h in m["headers"]]
     scripts = [script] + ([m["train"]] if script != m["train"] else [])
-    return [str(m["dir"] / s) for s in scripts] + [str(p) for p in COMMON_FILES]
+    return [str(m["dir"] / s) for s in scripts] + [str(p) for p in COMMON_FILES + m.get("modules", [])]
 
 
 def submit_scans(folder, jobs, dry_run):
@@ -520,19 +518,17 @@ def submit_scans(folder, jobs, dry_run):
     tag = datetime.now().strftime("%Y%m%d_%H%M%S")
     items = folder / f"scan_{tag}.jobs"
     # features last: condor gives the last variable the rest of the line, commas included.
-    # TMVA jobs have no trials (one random draw each); pT-bin candidates have their bin edges (two items:
-    # condor splits the items at commas too).
-    trials = (lambda c: "") if method == "tmva" else (lambda c: f"{c.info['trials']} ")
+    # pT-bin candidates have their bin edges (two items: condor splits the items at commas too).
     binned = jobs[0][0].info["pt_range"] is not None
     pt_range = (lambda c: "{:g} {:g} ".format(*c.info["pt_range"])) if binned else (lambda c: "")
-    items.write_text("".join(f"{c.path} {seed} {trials(c)}{pt_range(c)}{','.join(c.features)}\n" for c, seed in jobs))
+    items.write_text("".join(f"{c.path} {seed} {c.info['trials']} {pt_range(c)}{','.join(c.features)}\n" for c, seed in jobs))
     argv, env = scan_command(jobs[0][0], 0, local=False)
     m = METHODS[method]
     # The job logs are kept only until the candidate is measured (Candidate.compact_scan). EOS-submit schedds
     # refuse output = /dev/null (every absolute path must be in /eos).
     text = submit_file(method, argv, env, method_inputs(method, m["scan"]), m["summary"].format(seed="$(seed)"),
                        "$(cand_dir)/scan", "condor.log", "logs/scan_$(seed).out", "logs/scan_$(seed).err")
-    text += f"queue cand_dir, seed, {'' if method == 'tmva' else 'trials, '}{'pt_low, pt_high, ' if binned else ''}features from {items}\n"
+    text += f"queue cand_dir, seed, trials, {'pt_low, pt_high, ' if binned else ''}features from {items}\n"
     sub = folder / f"scan_{tag}.sub"
     sub.write_text(text)
     print(f"  {len(jobs)} scan jobs: {sub}")
@@ -552,14 +548,16 @@ def submit_refits(folder, refits, dry_run):
     m = METHODS[method]
     tag = datetime.now().strftime("%Y%m%d_%H%M%S")
     items = folder / f"refit_{tag}.jobs"
-    # Every refit gets the summary of its best scan job; NN and XGB read it with --params-json.
+    # Every refit gets the summary of its best scan job; NN and XGB read it with --params-json. The fixed training
+    # (fixed_training, every candidate of the study alike) has none.
     binned = refits[0][0].info["pt_range"] is not None
+    fixed = refits[0][0].case["fixed_training"]
     pt_range = (lambda c: "{:g} {:g} ".format(*c.info["pt_range"])) if binned else (lambda c: "")
-    items.write_text("".join(f"{c.path} {b['summary']} {pt_range(c)}{','.join(c.features)}\n" for c, b in refits))
+    items.write_text("".join(f"{c.path} {'' if fixed else b['summary'] + ' '}{pt_range(c)}{','.join(c.features)}\n" for c, b in refits))
     argv, env = refit_command(refits[0][0], refits[0][1], local=False)
-    text = submit_file(method, argv, env, method_inputs(method, m["train"]) + ["scan/$(params)"],
+    text = submit_file(method, argv, env, method_inputs(method, m["train"]) + ([] if fixed else ["scan/$(params)"]),
                        "refit", "$(cand_dir)", "refit.log", "logs/refit.out", "logs/refit.err")
-    text += f"queue cand_dir, params, {'pt_low, pt_high, ' if binned else ''}features from {items}\n"
+    text += f"queue cand_dir, {'' if fixed else 'params, '}{'pt_low, pt_high, ' if binned else ''}features from {items}\n"
     sub = folder / f"refit_{tag}.sub"
     sub.write_text(text)
     print(f"  {len(refits)} refits: {sub}")
@@ -670,24 +668,27 @@ class Study:
             sys.exit(f"{self.path} is a {self.settings['central_fom']} study: use --fom {self.settings['central_fom']}")
 
     def setup(self):
-        """What defines the candidates: when any of it changes, the study starts again from nothing."""
+        """What defines the candidates: when any of it changes, the study starts again from nothing (except a new
+        trimming rule, retrim, and new sets, add_sets)."""
         c = self.case
         with uproot.open(ml_samples.XROOTD + c["inputs"]["data"]["skim"]) as skim:
             pre_cut, created = str(skim["metadata/pre_cut"]), str(skim["metadata/created_utc"])
+        fixed = c["fixed_training"]
         return to_json({
             "pool": c["pool"], "k_folds": settings.K_FOLDS,
-            # The mass penalty of the NN (lambdas scanned, batch), and the sculpting test of the NN and XGB trials.
-            **({"disco_lambdas": settings.DISCO_LAMBDAS, "disco_batch": settings.DISCO_BATCH} if self.method == "nn" else {}),
-            **({"trial_sculpt_sigma": settings.SCULPT_SIGMA, "trial_sculpt_max_deviation": settings.SCULPT_MAX_DEVIATION}
-               if self.method in ("nn", "xgb") else {}),
+            # The mass penalty of the NN (lambdas scanned, batch). The sculpting of the trials is only recorded (since 2026-12-02).
+            **({"disco_lambdas": settings.DISCO_LAMBDAS, "disco_batch": settings.DISCO_BATCH} if self.method.startswith("nn") and not fixed else {}),
             # A pT-bin study has no production reference: the production inputs are not part of its setup.
             **({} if c["pt_range"] else {"production_features": c["features"]}),
-            "jobs": N_JOBS, "trials": N_TRIALS, "importance_cumulative": IMPORTANCE_CUMULATIVE,
+            # The fixed training (no scan) and the mass decorrelation of the inputs, when the case has them.
+            **({"fixed_training": FIXED[self.method]} if fixed else {}),
+            **({"decorrelation": c["decorrelation"]} if c["decorrelation"] else {}),
+            "jobs": 0 if fixed else N_JOBS, "trials": 0 if fixed else N_TRIALS, "importance_cumulative": IMPORTANCE_CUMULATIVE,
             "pre_cut": pre_cut, "skims_created_utc": created,
             "training_sidebands": c["training_sidebands"],
-            # The test every scan trial must pass: trials judged by another rule are not comparable.
-            "overtraining": {"ks_pvalue_min": settings.KS_PVALUE_MIN, "ks_per_model": "KS_PVALUE_MIN / models", "max_auc_gap": settings.MAX_AUC_GAP,
-                             "auc_gap_sigma": c["auc_gap_sigma"]},
+            # The test every scan trial must pass: trials judged by another rule are not comparable. The AUC gap only:
+            # the KS p-values gate no trial since 2026-12-02.
+            "overtraining": {"max_auc_gap": settings.MAX_AUC_GAP, "auc_gap_sigma": c["auc_gap_sigma"]},
             # Only when set, so that the studies without them keep their setup.
             **({"sets": c["sets"]} if c["sets"] else {}),
             **({"pt_range": c["pt_range"]} if c["pt_range"] else {}),
@@ -696,9 +697,13 @@ class Study:
     def init(self):
         setup = self.setup()
         if self.settings is not None and self.settings.get("setup") != setup:
-            if ({k: v for k, v in self.settings["setup"].items() if k != "importance_cumulative"}
+            old = self.settings["setup"]
+            if ({k: v for k, v in old.items() if k != "importance_cumulative"}
                     == {k: v for k, v in setup.items() if k != "importance_cumulative"}):
                 self.retrim(setup)
+            elif ({k: v for k, v in old.items() if k != "sets"} == {k: v for k, v in setup.items() if k != "sets"}
+                  and all(setup.get("sets", {}).get(name) == features for name, features in old.get("sets", {}).items())):
+                self.add_sets(setup)
             else:
                 print(f"  new setup: the study starts again, {self.path} is removed")
                 self.remove()
@@ -729,6 +734,15 @@ class Study:
         self.settings["setup"] = setup
         write_json(self.path / "study.json", self.settings)
 
+    def add_sets(self, setup):
+        """New sets, the existing ones unchanged: every candidate is kept, the summary is removed, and the next
+        pass trains the new sets."""
+        print(f"  new sets: {sorted(set(setup['sets']) - set(self.settings['setup'].get('sets', {})))} are added")
+        for name in ("summary.json", "summary.pdf"):
+            (self.path / name).unlink(missing_ok=True)
+        self.settings["setup"] = setup
+        write_json(self.path / "study.json", self.settings)
+
     def candidate(self, path, name, features, role):
         s = self.settings["setup"]
         return Candidate.create(path, self.method, self.sample, name, features, role,
@@ -741,10 +755,10 @@ class Study:
 
     # ---- fullPOOL -----------------------------------------------------------------
     def full_sets(self):
-        """The full sets by name: all (the pool), production (not in a pT-bin study, nor when it is all) and
-        the fixed sets of the case."""
+        """The full sets by name: all (the pool; none when the case has no pool), production (not in a pT-bin
+        study, nor when it is all) and the fixed sets of the case."""
         s, folder = self.settings["setup"], self.path / "fullPOOL"
-        full = {"all": self.candidate(folder / "all", "all", s["pool"], "pool")}
+        full = {"all": self.candidate(folder / "all", "all", s["pool"], "pool")} if s["pool"] else {}
         if not self.case["pt_range"] and sorted(s["production_features"]) != sorted(s["pool"]):
             full["production"] = self.candidate(folder / "production", "production", s["production_features"], "production")
         full.update({name: self.candidate(folder / name, name, features, "set") for name, features in self.case["sets"].items()})
@@ -818,21 +832,33 @@ class Study:
         return summary
 
     def plot_summary(self, summary):
-        """summary.pdf: the validation central FOM, the Punzi FOM and R_gap of every measured candidate."""
+        """summary.pdf: the validation central FOM, the Punzi FOM and the DATA excess of every measured candidate,
+        with its significance Z, at the working point in the window of the peak of the case and, below it in blue, at
+        the same cut in that of the other peak of the case (ml_fom.peak_excess; ntmix: the X(3872) of a psi(2S) case
+        and the reverse)."""
         measured = {n: c for n, c in summary["candidates"].items() if "validation" in c}
         y = np.arange(len(measured))
         fig, (left, middle, right) = plt.subplots(1, 3, figsize=(15, 4 + 0.3 * len(measured)))
         colors = ["tab:red" if n.endswith("/trimmed") else "black" for n in measured]
+        own = next(name for name, mass in self.case["marks"].items() if mass == self.case["peak"])
         for k, (c, color) in enumerate(zip(measured.values(), colors)):
-            left.errorbar(c["validation"][CENTRAL_FOM], k, xerr=c["errors"][CENTRAL_FOM], fmt="o",
-                          color=color, mfc=color if c["passed"] else "white")
-            middle.plot(c["working_point"]["punzi"], k, "o", color=color, mfc=color if c["passed"] else "white")
-            right.errorbar(c["sculpting"]["R_gap"], k, xerr=c["sculpting"]["R_gap_error"], fmt="o",
-                           color=color, mfc=color if c["passed"] else "white")
+            fill = color if c["passed"] else "white"
+            left.errorbar(c["validation"][CENTRAL_FOM], k, xerr=c["errors"][CENTRAL_FOM], fmt="o", color=color, mfc=fill)
+            middle.plot(c["working_point"]["punzi"], k, "o", color=color, mfc=fill)
+            peaks = [(c["working_point"], k, color, "o", fill),
+                     *((p, k + 0.3, "tab:blue", "s", "tab:blue" if c["passed"] else "white") for p in c["working_point"]["other_peaks"].values())]
+            for p, row, peak_color, marker, peak_fill in peaks:
+                right.errorbar(p["excess"], row, xerr=p["excess_error"], fmt=marker, color=peak_color, mfc=peak_fill)
+                right.annotate(f"Z = {p['significance']:.1f}", (p["excess"] + p["excess_error"], row), xytext=(4, 0),
+                               textcoords="offset points", va="center", fontsize=8, color=peak_color)
         left.set_xlabel(f"validation {CENTRAL_FOM}")
         middle.set_xlabel("Punzi FOM at the working point")
-        right.axvline(1.0, color="grey", lw=0.8)
-        right.set_xlabel("R_gap at the working point")
+        right.axvline(0.0, color="grey", lw=0.8)
+        right.margins(x=0.15)
+        right.legend(handles=[plt.Line2D([], [], color="black", marker="o", ls="", label=own),
+                              *(plt.Line2D([], [], color="tab:blue", marker="s", ls="", label=f"{name}, same cut")
+                                for name in self.case["marks"] if name != own)], fontsize=8, loc="best")
+        right.set_xlabel("DATA excess in the Punzi window at the working point\n(window - B; Z = (N - B) / sqrt(B + var B))")
         labels = [f"{n} ({len(c['features'])})" for n, c in measured.items()]
         for ax in (left, middle, right):
             ax.set_yticks(y)
@@ -923,8 +949,9 @@ def one_candidate(args, pt_range=None):
     variant = f"_{ml_samples.VARIANT}" if ml_samples.VARIANT else ""
     pt_label = ml_samples.case(case_name, pt_range=pt_range)["pt_label"]
     folder = Path(args.output_dir or STUDY_DIR / args.tree[0] / (args.year[0] + variant) / "local" / args.method / pt_label / name)
-    jobs = args.jobs or (N_JOBS if args.condor else 2)
-    trials = args.trials or (N_TRIALS if args.condor else 3)
+    fixed = ml_samples.case(case_name)["fixed_training"]
+    jobs = 0 if fixed else args.jobs or (N_JOBS if args.condor else 2)
+    trials = 0 if fixed else args.trials or (N_TRIALS if args.condor else 3)
     cand = Candidate.create(folder, args.method, case_name, name, base, "local",
                             jobs, trials, args.max_signal, args.max_background, pt_range)
     print(f"Candidate {name}: {cand.features}, {cand.info['jobs']} jobs x {cand.info['trials']} trials, in {folder}")

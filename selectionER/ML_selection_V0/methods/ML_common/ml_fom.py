@@ -2,18 +2,16 @@
 
 - the k-fold splits (settings.K_FOLDS),
 - the four figures of merit (FOM) a scan can maximize: "auc", "sigeff", "pauc", "punzi",
-- the overtraining pass/fail test and the working-point efficiencies,
+- the overtraining pass/fail test (the AUC gap; the KS p-values are only reported) and the working-point efficiencies,
 - bootstrap uncertainties of the FOMs and of the FOM gain between two models,
-- the mass-sculpting check on DATA never used for training,
-- the scores file every training writes (NN, XGB and TMVA alike) and the metrics read from it.
+- the mass-sculpting check on DATA never used for training (a crosscheck: it rejects nothing),
+- the scores file every training writes (NN and XGB alike) and the metrics read from it.
 
 Model k of a training is tested on fold k, stops early on fold k+1 (validation) and trains on the others;
 a scan trains model 0 and chooses its hyperparameters on fold 1. A training of K_FOLDS models scores every
 candidate three times: test (the model that never saw it), validation (the model that stopped on it) and
 train (a model that trained on it); the validation scores choose between models, the test scores give the
-working point and the final report. ML_tmva/TMVA_common.h implements the definitions of the single split
-(60/20/20) of before the folds in C++ (TMVA is used by no tree). The settings are
-in ML_selection/settings.py: the shared ones below, and those of the mass regions of each tree in the
+working point and the final report. The settings are in ML_selection/settings.py: the shared ones below, and those of the mass regions of each tree in the
 case dict c (ml_samples.case): peak, punzi_half_width, punzi_sideband_start, punzi_sideband_width,
 punzi_sides (-1 below the peak, +1 above) and the sculpting_* regions.
 """
@@ -52,8 +50,10 @@ def fom_settings(c):
         "ks_pvalue_min": settings.KS_PVALUE_MIN,
         "max_auc_gap": settings.MAX_AUC_GAP,
         "auc_gap_sigma": c["auc_gap_sigma"],
+        "overtraining_test": "AUC gap only; the KS p-values below ks_pvalue_min / models are flagged (ks_passed), not rejected",
         "k_folds": settings.K_FOLDS,
         "refit_overtraining": "every model against its validation and test folds together",
+        "excess": "DATA in the Punzi window minus B at the working point",
         **({"sideband_sides": list(c["punzi_sides"])} if len(c["punzi_sides"]) == 1 else {}),
     }
 
@@ -85,6 +85,31 @@ def data_weights(bmass, c):
     return np.where(in_sidebands, 1, c["data_thinning"])
 
 
+def peak_excess(data, c, threshold):
+    """The DATA excess at the cut score >= threshold in the Punzi window of every mark of case c (by its name): the peak
+    of c with the regions of c, any other (ntmix: the psi(2S) of an X(3872) case and the reverse) with its own
+    (settings.X_REGIONS), counted as in optimalCUT_X_punzi.C: window_data N (the thinned DATA counted as often as it
+    was thinned), window_background B = the Punzi sideband count scaled to the window, the excess N - B with the
+    Poisson errors of both counts, and its significance (N - B) / sqrt(B + var B), the excess over the fluctuation
+    of the two counts without a signal (2026-12-10, user: the summaries show it, and the other peak)."""
+    passed = data["score"] >= threshold
+    bmass, weights = data["bmass"][passed], data_weights(data["bmass"], c)[passed]
+    peaks = {}
+    for name, mass in c["marks"].items():
+        regions = c if mass == c["peak"] else settings.X_REGIONS[mass]
+        offset = bmass - mass
+        start, width = regions["punzi_sideband_start"], regions["punzi_sideband_width"]
+        in_window = np.abs(offset) < regions["punzi_half_width"]
+        in_sidebands = np.any([(side * offset > start) & (side * offset < start + width) for side in c["punzi_sides"]], axis=0)
+        scale = regions["punzi_half_width"] / width * 2 / len(c["punzi_sides"])
+        n, b = weights[in_window].sum(), scale * weights[in_sidebands].sum()
+        b_variance = scale ** 2 * np.sum(weights[in_sidebands] ** 2)
+        peaks[name] = {"window_data": float(n), "window_background": float(b), "excess": float(n - b),
+                       "excess_error": float(np.sqrt(np.sum(weights[in_window] ** 2) + b_variance)),
+                       "significance": float((n - b) / np.sqrt(b + b_variance))}
+    return peaks
+
+
 def partial_auc(fpr, tpr):
     """ROC area for fpr from 0 to PAUC_MAX_BKG_EFF, divided by PAUC_MAX_BKG_EFF. The curve
     is closed at the boundary with the linearly interpolated tpr."""
@@ -97,12 +122,16 @@ def partial_auc(fpr, tpr):
     return float(roc_area(x, y)) / limit
 
 
-def punzi_curve(y, score, w, bmass, window_bkg, c, thresholds=None):
+def punzi_curve(y, score, w, bmass, window_bkg, c, thresholds=None, sidebands=True):
     """The Punzi FOM of optimalCUT_X_punzi.C on the thresholds k * c["threshold_step"] covering the scores
     (or the given thresholds; score >= threshold): the signal efficiency, and B = the background
     candidates of the Punzi sidebands of case c that pass, scaled to the window. window_bkg is B before
     the cut from all DATA (window_background), so B = window_bkg x the passing fraction of the sample's
-    sideband background; with all DATA as the sample this is exactly the count of optimalCUT_X_punzi.C.
+    sideband background; with all DATA as the sample (full_sample) this is exactly the count of optimalCUT_X_punzi.C.
+    sidebands False: the passing fraction of all the background of the sample, for a split of a training (train,
+    validation, test), whose background is the DATA of the training sidebands: these need not overlap the Punzi
+    sidebands (since 2026-12-04 35-75 MeV against 17.5-37.5 MeV for the X(3872)), and with a decorrelated
+    classifier the passing fraction is the same in both.
     Returns that fraction, the signal efficiency, the thresholds and the FOM, NaN where fewer than
     PUNZI_MIN_BACKGROUND sideband candidates pass (B would rest on a handful of candidates). A coarse
     grid keeps the maximum from landing on a fluctuation of the curve."""
@@ -113,7 +142,8 @@ def punzi_curve(y, score, w, bmass, window_bkg, c, thresholds=None):
     offset = np.asarray(bmass, np.float64) - c["peak"]
     start, width = c["punzi_sideband_start"], c["punzi_sideband_width"]
     signal = y == 1
-    sideband = (y == 0) & np.any([(side * offset > start) & (side * offset < start + width) for side in c["punzi_sides"]], axis=0)
+    sideband = (y == 0) & (np.any([(side * offset > start) & (side * offset < start + width) for side in c["punzi_sides"]], axis=0)
+                           | (not sidebands))
     # Weighted fraction of the signal (sideband) candidates with score >= each threshold.
     fractions = []
     for mask, weight in ((signal, w[signal]), (sideband, np.ones(sideband.sum()))):
@@ -143,9 +173,10 @@ def full_sample(scores):
 
 def figures_of_merit(y, score, w, bmass, window_bkg, c):
     """AUC, signal efficiency at BKG_EFF_TARGET and partial AUC up to PAUC_MAX_BKG_EFF from the
-    weighted ROC curve, and the best Punzi FOM with its threshold (punzi_curve)."""
+    weighted ROC curve, and the best Punzi FOM with its threshold (punzi_curve) of a split of a training (its
+    background: the training-sideband DATA)."""
     fpr, tpr, _ = roc_curve(y, score, sample_weight=w, drop_intermediate=False)
-    _, _, grid, punzi = punzi_curve(y, score, w, bmass, window_bkg, c)
+    _, _, grid, punzi = punzi_curve(y, score, w, bmass, window_bkg, c, sidebands=False)
     best = int(np.nanargmax(punzi))
     return {
         "auc": float(roc_area(fpr, tpr)),
@@ -189,13 +220,14 @@ def evaluate(train, other, window_bkg, c, threshold=None):
     train and other are dicts of y, score, w, bmass and model (the model that gave the score); train holds
     scores of candidates their model trained on, other of candidates it did not. The FOMs are those of all
     of `other`; the working point is its Punzi-optimal threshold, or `threshold` when given. Each model is
-    tested on its own candidates (disjoint folds): the AUC gap between its train and other candidates is at
-    most MAX_AUC_GAP or c["auc_gap_sigma"] (AUC_GAP_SIGMA of the tree) times its statistical uncertainty,
-    whichever is larger, both weighted KS p-values (effective sample sizes (sum w)^2 / sum w^2) are at least
-    KS_PVALUE_MIN / the number of models (Bonferroni: a refit of K_FOLDS models fails by chance as often as one
-    model), and the signal and background efficiencies at the working point are compared. per_model
-    holds every model's test; the overtraining numbers at the top level are those of the model farthest
-    from passing, and passed requires every model to pass.
+    tested on its own candidates (disjoint folds): it passes when the AUC gap between its train and other
+    candidates is at most MAX_AUC_GAP or c["auc_gap_sigma"] (AUC_GAP_SIGMA of the tree) times its statistical
+    uncertainty, whichever is larger. The weighted KS p-values of the signal and background scores (effective
+    sample sizes (sum w)^2 / sum w^2) are a crosscheck only (since 2026-12-02): ks_passed flags both at least
+    KS_PVALUE_MIN / the number of models (Bonferroni: a refit of K_FOLDS models is flagged by chance as often as
+    one model), and the signal and background efficiencies at the working point are compared. per_model
+    holds every model's test; the overtraining numbers at the top level are those of the model with the
+    largest AUC gap over its limit, and passed (ks_passed) requires every model to pass (to be unflagged).
     """
     result = figures_of_merit(other["y"], other["score"], other["w"], other["bmass"], window_bkg, c)
     result["working_point"] = result["punzi_threshold"] if threshold is None else float(threshold)
@@ -231,13 +263,12 @@ def evaluate(train, other, window_bkg, c, threshold=None):
             entry[f"{name}_eff"] = eff_other
             entry[f"{name}_eff_error"] = err_other
             entry[f"{name}_eff_pull"] = (eff_train - eff_other) / np.hypot(err_train, err_other)
-        entry["passed"] = bool(entry["auc_gap"] <= entry["auc_gap_limit"]
-                               and entry["ks_signal_pvalue"] >= ks_pvalue_min
-                               and entry["ks_background_pvalue"] >= ks_pvalue_min)
+        entry["passed"] = bool(entry["auc_gap"] <= entry["auc_gap_limit"])
+        entry["ks_passed"] = bool(entry["ks_signal_pvalue"] >= ks_pvalue_min and entry["ks_background_pvalue"] >= ks_pvalue_min)
         per_model.append(entry)
-    result.update(max(per_model, key=lambda e: (not e["passed"], e["auc_gap"] / e["auc_gap_limit"],
-                                                -min(e["ks_signal_pvalue"], e["ks_background_pvalue"]))))
+    result.update(max(per_model, key=lambda e: e["auc_gap"] / e["auc_gap_limit"]))
     result["passed"] = all(e["passed"] for e in per_model)
+    result["ks_passed"] = all(e["ks_passed"] for e in per_model)
     result["per_model"] = per_model
     return result
 
@@ -263,8 +294,8 @@ def print_evaluation(label, result):
               f"{e['ks_signal']:.4f} (p {e['ks_signal_pvalue']:.3f}), KS background {e['ks_background']:.4f} "
               f"(p {e['ks_background_pvalue']:.3f}), efficiencies at {result['working_point']:.4f}: signal "
               f"{e['signal_eff_train']:.4f} / {e['signal_eff']:.4f}, background {e['background_eff_train']:.4f} / "
-              f"{e['background_eff']:.4f}, {'passed' if e['passed'] else 'FAILED'}")
-    print(f"{label}: overtraining test {'passed' if result['passed'] else 'FAILED'}")
+              f"{e['background_eff']:.4f}, {'passed' if e['passed'] else 'FAILED'}{'' if e['ks_passed'] else ' (KS p-value flagged)'}")
+    print(f"{label}: overtraining test (AUC gap) {'passed' if result['passed'] else 'FAILED'}, KS crosscheck {'unflagged' if result['ks_passed'] else 'flagged'}")
 
 
 # =============================================================================
@@ -322,7 +353,8 @@ def sculpting(bmass, score, thresholds, c):
     and chi2/ndf), and the ratio R of the efficiency measured in the gaps (sculpting_gap off the peak
     to the excluded edges, the primary local test) and in the Punzi sidebands to the line's
     prediction there. R = 1 and a small slope mean the classifier keeps the same fraction of
-    background next to the peak as far from it.
+    background next to the peak as far from it. A crosscheck since 2026-12-02: no scan trial and no
+    candidate is rejected for it; the scans record R_gap of every trial, the studies show it.
     """
     bmass = np.asarray(bmass, np.float64)
     score = np.asarray(score, np.float64)
@@ -371,7 +403,9 @@ def sculpting(bmass, score, thresholds, c):
             err = np.sqrt(max(eff * (1.0 - eff), 1.0 / mask.sum()) / mask.sum())
             ratio = eff / prediction
             entry[f"R_{region}"] = float(ratio)
-            entry[f"R_{region}_error"] = float(ratio * np.hypot(err / max(eff, 1e-12), prediction_error / prediction))
+            # Propagated without dividing by eff: a gap with no passing background (the 5 MeV gaps of the 25-50 MeV
+            # sidebands, tight working points) has R = 0 with the binomial error, not a zero error.
+            entry[f"R_{region}_error"] = float(np.hypot(err, ratio * prediction_error) / prediction)
             entry[f"{region}_entries"] = int(mask.sum())
         result[name] = entry
     return result
@@ -387,14 +421,14 @@ def write_scores(path, splits, sculpt, spectators, metadata):
     splits: {"train"|"validation"|"test": dict of y, w, score, bmass, bpt, idx, model}, every training
             candidate in each (fold_splits: train its score by a model that trained on it, validation by the
             model that stopped on it, test by the model that never saw it)
-    sculpt: dict of bmass, bpt, score of every DATA candidate of the skims, by the model of its fold
+    sculpt: dict of bmass, bpt, score of every DATA candidate of the skims, by the model of its fold (CWoLa: and fold)
     spectators: {key: dict of w, bpt, score}, by the model of the fold
     metadata: dict written as metadata_json (window_background, features, method, ...)
     """
     with uproot.recreate(path) as out:
         for name, part in splits.items():
             out[name] = {k: np.asarray(part[k]) for k in ("y", "w", "score", "bmass", "bpt", "idx", "model")}
-        out["sculpt"] = {k: np.asarray(sculpt[k], np.float64) for k in ("bmass", "bpt", "score")}
+        out["sculpt"] = {k: np.asarray(v, np.float64) for k, v in sculpt.items()}
         for key, part in spectators.items():
             out[f"spectator_{key}"] = {k: np.asarray(part[k], np.float64) for k in ("w", "bpt", "score")}
         out["metadata_json"] = json.dumps(metadata, indent=2, sort_keys=True)
@@ -411,25 +445,31 @@ def read_scores(path):
     return scores
 
 
-def study_metrics(scores, c):
+def study_metrics(scores, c, threshold=None):
     """Every metric of one training (K_FOLDS models) of case c, from its scores file.
 
     working_point: the Punzi maximum on all signal MC and all DATA, each scored by the model that never saw
-    it (punzi_curve on full_sample), the threshold and FOM optimalCUT_X_punzi.C finds for the scored samples.
+    it (punzi_curve on full_sample), the threshold and FOM optimalCUT_X_punzi.C finds for the scored samples; or
+    the given threshold, with its Punzi FOM (CWoLa: the maximum of its DATA excess).
     validation: the four FOMs on the validation scores, with bootstrap errors, the overtraining test of every
     model against its validation fold (as in the scans) and the efficiencies at the working point; test: the same
     on the test scores (for the final report only); overtraining: the test of the refit, every model against its
     validation and test folds together (refit_overtraining), which decides whether the refit passes; sculpting at the working point and at twice and half its background
-    efficiency; spectator efficiencies at the working point; pt_dependence: the efficiencies at the working
+    efficiency (a crosscheck); spectator efficiencies at the working point; pt_dependence: the efficiencies at the working
     point in six Bpt bins (sextiles of the signal MC) of the signal, the spectators and the DATA of the
     training sidebands, the pT dependence the selection must not have.
     """
     # The window background with the current window and sidebands, from all stored DATA.
     window_bkg = window_background(scores["sculpt"]["bmass"], c)
-    passing, signal_eff, grid, fom = punzi_curve(*full_sample(scores), window_bkg, c)
-    best = int(np.nanargmax(fom))
+    passing, signal_eff, grid, fom = punzi_curve(*full_sample(scores), window_bkg, c, None if threshold is None else [threshold])
+    best = 0 if threshold is not None else int(np.nanargmax(fom))
     working_point = {"threshold": float(grid[best]), "punzi": float(fom[best]), "signal_eff": float(signal_eff[best]),
                      "background_eff": float(passing[best]), "window_background": float(window_bkg * passing[best])}
+    # The DATA excess and its significance at the working point in the window of the peak of the case, and at the
+    # same cut in that of every other mark of the case (other_peaks; ntmix: the psi(2S) of an X(3872) case and the reverse).
+    peaks = peak_excess(scores["sculpt"], c, working_point["threshold"])
+    working_point.update(peaks.pop(next(name for name, mass in c["marks"].items() if mass == c["peak"])))
+    working_point["other_peaks"] = peaks
     validation = evaluate(scores["train"], scores["validation"], window_bkg, c, threshold=working_point["threshold"])
     validation["errors"] = bootstrap_foms(*(scores["validation"][k] for k in ("y", "score", "w", "bmass")), window_bkg, c)
     test = evaluate(scores["train"], scores["test"], window_bkg, c, threshold=working_point["threshold"])

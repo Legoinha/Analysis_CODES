@@ -15,18 +15,18 @@ from NN_train import ml_samples
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 SCORE_BRANCH = "Prediction"
-# selectionER/scored_samples/<tree>/<year>/flat_<tree>_<year>_nn_<fom>_scored_<KIND>.root
+# selectionER/scored_samples/<tree>/<year>/flat_<tree>_<year>_<classifier>_<fom>_scored_<KIND>.root, the classifier nn for
+# the MLPs and the architecture (svm, qsvm, vqc) for the networks of ML_qml
 SCORED_SAMPLE_DIR = Path(__file__).resolve().parents[3] / "scored_samples"
-CLASSIFIER = "nn"
 KINDS = sorted({kind for inputs in ml_samples.settings.INPUTS.values() for _, kind, _ in inputs.values()})
 
 
 def score_sample(models, part, output_path, step_size, metadata):
     """One flat file of the case with the NN scores added, one branch per training ({branch: (its
-    K_FOLDS fold models, their features)}), each on every candidate by the fold model of its event (EvtNo %
+    K_FOLDS fold models, their features, the decorrelation map of the training or None)}), each on every candidate by the fold model of its event (EvtNo %
     K_FOLDS): the model that never saw the candidate, for the MC of the training as for every other sample. The
-    derived and _log inputs are computed from the flat branches (ml_samples.add_computed_features). The scored
-    tree keeps only the flat branches."""
+    derived and _log inputs are computed from the flat branches (ml_samples.add_computed_features), and mass-decorrelated
+    with the map of the training when it has one (ml_samples.input_matrix). The scored tree keeps only the flat branches."""
     total_entries = 0
     print(f"Scoring {part['label']}: {part['file']}")
     # Written on local disk, then copied: uproot writing straight to the EOS fuse mount left corrupt baskets.
@@ -44,9 +44,9 @@ def score_sample(models, part, output_path, step_size, metadata):
                 arrays = dict(arrays)
                 inputs = dict(arrays)
                 fold = (np.asarray(arrays["EvtNo"], np.uint64) % ml_samples.settings.K_FOLDS).astype(np.int64)
-                for branch, (fold_models, feature_names) in models.items():
+                for branch, (fold_models, feature_names, dc_map) in models.items():
                     ml_samples.add_computed_features(inputs, feature_names)
-                    features = np.column_stack([np.asarray(inputs[name], dtype=np.float32) for name in feature_names])
+                    features = ml_samples.input_matrix(inputs, feature_names, dc_map)
                     score = np.empty(len(fold), np.float32)
                     for k, fold_model in enumerate(fold_models):
                         mine = fold == k
@@ -87,7 +87,7 @@ def main():
     print("Scoring case:", args.case)
     # One model per pT bin (one inclusive model without bins); the pre-ML cut is read from the report of the
     # training that wrote each model.
-    models, metadata = {}, {"classifier": CLASSIFIER, "sample": args.case, "fom": args.fom, "score_min": "0", "score_max": "1",
+    models, metadata = {}, {"sample": args.case, "fom": args.fom, "score_min": "0", "score_max": "1",
                          "fold_rule": f"EvtNo % {ml_samples.settings.K_FOLDS}: the fold model that scores a candidate"}
     for pt_range, folder in zip(bins, folders, strict=True):
         train_cfg.configure_case(args.case, args.fom, output_dir=folder, pt_range=pt_range)
@@ -95,18 +95,22 @@ def main():
         model_path = train_cfg.OUTPUT_DIR / train_cfg.OUTPUT_MODEL
         fold_models, checkpoints = zip(*(train_cfg.load_model(str(model_path).format(k)) for k in range(ml_samples.settings.K_FOLDS)))
         feature_names = checkpoints[0]["feature_names"]
+        architecture = checkpoints[0]["nn_params"].get("architecture", "mlp")
+        metadata["classifier"] = "nn" if architecture == "mlp" else architecture
         with uproot.open(train_cfg.OUTPUT_DIR / train_cfg.OUTPUT_REPORT) as report_file:
             report = json.loads(report_file["metadata_json"])
         print(f"Loaded models {c['pt_label']}:", model_path, "trained on", checkpoints[0]["sample"], "best epochs",
               [checkpoint["best_epoch"] for checkpoint in checkpoints], "features:", ", ".join(feature_names))
         tag = f"_{c['pt_label']}" if pt_range else ""
-        models[SCORE_BRANCH + tag] = (fold_models, feature_names)
+        dc_map = dict(np.load(train_cfg.OUTPUT_DIR / ml_samples.settings.DECORRELATION_FILE)) if c["decorrelation"] else None
+        models[SCORE_BRANCH + tag] = (fold_models, feature_names, dc_map)
         metadata.update({
             f"model{tag}": str(model_path) if model_path.is_absolute() else f"ML_selection/methods/{SCRIPT_DIR.name}/{model_path}",
             f"features{tag}": ",".join(feature_names),
             # The fixed input set (settings.FEATURE_SETS) the model's inputs are, if any.
             f"feature_set{tag}": ",".join(name for name, features in c["sets"].items() if features == feature_names),
             f"pre_cut{tag}": report["signal_cut"],
+            f"decorrelated{tag}": str(dc_map is not None),
             "mc_weight": report["mc_weight_branch"],
         })
     if args.pt_bins:
@@ -121,7 +125,7 @@ def main():
     for part in c["inputs"].values():
         if args.kind in ("all", part["kind"]):
             score_sample(models, part,
-                         scored_dir / f"flat_{c['tree']}_{c['year']}_{CLASSIFIER}_{args.fom}_scored_{part['kind']}.root",
+                         scored_dir / f"flat_{c['tree']}_{c['year']}_{metadata['classifier']}_{args.fom}_scored_{part['kind']}.root",
                          args.step_size, metadata)
 
 

@@ -30,6 +30,23 @@ DEFAULT_SUMMARY_SUBDIR = "optuna_summaries"
 # Optuna Objective
 # =============================================================================
 
+def suggest_params(trial, c):
+    """The XGBoost parameters of an Optuna trial (also the CWoLa scans, ML_cwola/CWoLa.py): the limits of case c."""
+    return {
+        "objective": "binary:logistic",
+        "eval_metric": ["auc", "logloss"],   # early stopping on the last: the validation loss (2026-12-07)
+        "max_depth": trial.suggest_int("max_depth", 2, c["xgb_max_depth"]),
+        "eta": trial.suggest_float("eta", 0.005, 0.3, log=True),
+        "min_child_weight": trial.suggest_float("min_child_weight", *c["xgb_min_child_weight"], log=True),
+        "gamma": trial.suggest_float("gamma", 0.0, 8.0),
+        "subsample": trial.suggest_float("subsample", 0.55, 1.0),
+        "colsample_bytree": trial.suggest_float("colsample_bytree", 0.55, 1.0),
+        "reg_lambda": trial.suggest_float("reg_lambda", 0.5, 100.0, log=True),
+        "reg_alpha": trial.suggest_float("reg_alpha", 0.0, 10.0),
+        "nthread": DEFAULT_NTHREAD,
+    }
+
+
 def build_objective(data, features, fom, n_rounds, early_stopping, c):
     # Model 0 of the folds: trained on folds 2-4, early stopping and FOM on fold 1 (ml_fom.fold_splits).
     train, validation, _ = ml_fom.fold_splits(data["candidates"], 0)
@@ -38,51 +55,47 @@ def build_objective(data, features, fom, n_rounds, early_stopping, c):
     x_val, y_val, w_val = validation["x"], validation["y"], validation["w"]
     dtrain = xgb.DMatrix(x_train, label=y_train, weight=w_train, feature_names=features)
     dval = xgb.DMatrix(x_val, label=y_val, weight=w_val, feature_names=features)
-    # The DATA of the validation fold, for the sculpting test of every trial (as NN_optuna.py).
+    # The DATA of the validation fold, for the sculpting crosscheck of every trial (recorded, not required; as NN_optuna.py).
     validation_fold = data["data"]["fold"] == 1
     dsculpt = xgb.DMatrix(data["data"]["x"][validation_fold], feature_names=features)
     sculpt_bmass = data["data"]["bmass"][validation_fold]
 
     def objective(trial):
-        params = {
-            "objective": "binary:logistic",
-            "eval_metric": "auc",
-            "max_depth": trial.suggest_int("max_depth", 2, c["xgb_max_depth"]),
-            "eta": trial.suggest_float("eta", 0.005, 0.3, log=True),
-            "min_child_weight": trial.suggest_float("min_child_weight", *c["xgb_min_child_weight"], log=True),
-            "gamma": trial.suggest_float("gamma", 0.0, 8.0),
-            "subsample": trial.suggest_float("subsample", 0.55, 1.0),
-            "colsample_bytree": trial.suggest_float("colsample_bytree", 0.55, 1.0),
-            "reg_lambda": trial.suggest_float("reg_lambda", 0.5, 100.0, log=True),
-            "reg_alpha": trial.suggest_float("reg_alpha", 0.0, 10.0),
-            "nthread": DEFAULT_NTHREAD,
-        }
+        params = suggest_params(trial, c)
 
+        history = {}
         model = xgb.train(
             params,
             dtrain,
             num_boost_round=n_rounds,
             evals=[(dtrain, "train"), (dval, "validation")],
             early_stopping_rounds=early_stopping,
+            evals_result=history,
             verbose_eval=False,
         )
 
         best = model[: model.best_iteration + 1]
+        score_val = best.predict(dval)
         result = ml_fom.evaluate(
             {**train, "score": best.predict(dtrain), "model": np.zeros(len(y_train))},
-            {**validation, "score": best.predict(dval), "model": np.zeros(len(y_val))},
+            {**validation, "score": score_val, "model": np.zeros(len(y_val))},
             window_bkg,
             c,
         )
         sculpting = ml_fom.sculpting(sculpt_bmass, best.predict(dsculpt), {"working_point": result["punzi_threshold"]}, c)["working_point"]
         result["sculpting_pull"] = (sculpting["R_gap"] - 1.0) / sculpting["R_gap_error"]
-        result["sculpting_passed"] = bool(abs(result["sculpting_pull"]) <= settings.SCULPT_SIGMA
-                                          and abs(sculpting["R_gap"] - 1.0) <= settings.SCULPT_MAX_DEVIATION)
         for name, value in {**result, "R_gap": sculpting["R_gap"], "R_gap_error": sculpting["R_gap_error"]}.items():
             trial.set_user_attr(name, value)
         trial.set_user_attr("best_iteration", int(model.best_iteration))
-        # Overtraining and sculpting are pass/fail requirements: a failed trial never becomes the best one.
-        if not (result["passed"] and result["sculpting_passed"]):
+        # For scan_history.pdf (ml_plots.scan_history): the round kept, the log loss there (training and validation
+        # folds) and the bootstrap errors of the validation FOMs.
+        trial.set_user_attr("kept_step", int(model.best_iteration) + 1)
+        trial.set_user_attr("train_loss", history["train"]["logloss"][model.best_iteration])
+        trial.set_user_attr("validation_loss", history["validation"]["logloss"][model.best_iteration])
+        trial.set_user_attr("errors", ml_fom.bootstrap_foms(y_val, score_val, w_val, validation["bmass"], window_bkg, c))
+        # Overtraining (the AUC gap) is a pass/fail requirement: a failed trial never becomes the best one. The KS
+        # p-values and the sculpting are only recorded.
+        if not result["passed"]:
             raise optuna.TrialPruned()
         return result[fom]
 
@@ -103,7 +116,7 @@ def build_summary(study, args, features, pre_cut, c):
         "fom": args.fom,
         "seed": args.seed,
         "best_value": best_trial.value if best_trial else None,
-        "best_params": {"objective": "binary:logistic", "eval_metric": "auc", **best_trial.params,
+        "best_params": {"objective": "binary:logistic", "eval_metric": ["auc", "logloss"], **best_trial.params,
                         "nthread": DEFAULT_NTHREAD} if best_trial else None,
         "best_trial": {
             "number": best_trial.number,
@@ -113,10 +126,8 @@ def build_summary(study, args, features, pre_cut, c):
         "n_trials": len(study.trials),
         # Every trial, in order: the first ones of each job are TPE's random start-up trials.
         "trials": [{"number": t.number, "state": t.state.name, "value": t.value, "params": t.params,
-                    "user_attrs": t.user_attrs} for t in study.trials],
+                    "user_attrs": t.user_attrs, "duration_s": t.duration.total_seconds()} for t in study.trials],
         "n_rejected_overtraining": len(rejected),
-        "n_rejected_sculpting": len([t for t in study.trials if t.user_attrs.get("passed") is True
-                                     and t.user_attrs.get("sculpting_passed") is False]),
         "config": {
             "case": args.case,
             "pt_range": c["pt_range"],
@@ -135,6 +146,7 @@ def build_summary(study, args, features, pre_cut, c):
             "fom_settings": ml_fom.fom_settings(c),
             "n_rounds": args.n_rounds,
             "early_stopping": args.early_stopping,
+            "timeout_hours": args.timeout_hours,
             "output_model": OUTPUT_MODEL,
         },
     }
@@ -165,6 +177,7 @@ def parse_args():
     parser.add_argument("--max-background", type=int, default=settings.MAX_BACKGROUND)
     parser.add_argument("--n-rounds", type=int, default=DEFAULT_N_ROUNDS)
     parser.add_argument("--early-stopping", type=int, default=DEFAULT_EARLY_STOPPING)
+    parser.add_argument("--timeout-hours", type=float, default=0.0, help="Stop starting new trials after this many hours (0 = no limit).")
     parser.add_argument("--seed", type=int, default=DEFAULT_RANDOM_STATE)
     parser.add_argument("--features", help="Comma-separated inputs (default: the production features of the tree).")
     parser.add_argument("--pt-range", nargs=2, type=float, metavar=("LOW", "HIGH"),
@@ -197,6 +210,7 @@ def main():
     study.optimize(
         build_objective(data, features, args.fom, args.n_rounds, args.early_stopping, c),
         n_trials=args.trials,
+        timeout=args.timeout_hours * 3600.0 if args.timeout_hours > 0 else None,
         show_progress_bar=not batch_quiet,
     )
 
@@ -209,9 +223,9 @@ def main():
     print(f"Best validation {args.fom}:", study.best_value)
     print("Best parameters:", study.best_trial.params)
     print("Best validation AUC:", best["auc"], "train-validation AUC gap:", best["auc_gap"])
-    print("Best KS p-values: signal", best["ks_signal_pvalue"], "background", best["ks_background_pvalue"])
+    print("Best KS p-values (crosscheck): signal", best["ks_signal_pvalue"], "background", best["ks_background_pvalue"])
+    print("Best R_gap (crosscheck):", best["R_gap"], "+-", best["R_gap_error"])
     print("Trials rejected by the overtraining test:", summary["n_rejected_overtraining"], "of", summary["n_trials"])
-    print("Trials rejected by the sculpting test:", summary["n_rejected_sculpting"], "of", summary["n_trials"])
 
 
 # =============================================================================

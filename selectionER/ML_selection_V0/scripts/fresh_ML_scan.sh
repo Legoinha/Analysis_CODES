@@ -1,18 +1,18 @@
 #!/bin/bash
 # =============================================================================
-# Central control for the ML hyperparameter scans (ML_pytorch, ML_xgboost, ML_tmva) of one or more
+# Central control for the ML hyperparameter scans (ML_pytorch, ML_xgboost) of one or more
 # cases "<tree>/<year>" (ntmix/PbPb23, ntKp/ppRef, ...).
 #
 # All settings (cases, features, pre-cuts, sidebands, mass windows, sample sizes, FOM settings) are in
 # ML_selection/settings.py. The script
-#   1. writes their C++ copy for TMVA and optimalCUT_X_punzi.C (methods/ML_tmva/ml_settings.h),
+#   1. writes their C++ copy for optimalCUT_X_punzi.C (methods/ML_common/ml_settings.h),
 #   2. checks the selected cases against their input files: every branch the case uses exists, the
 #      pre-cut and the training sidebands parse, ROOT and the NumPy translation used by NN/XGB select
 #      the same candidates, and the skims (make_skims.py), which every training reads, match the
 #      current pre-cut and flat files,
 #   3. asks for confirmation, removes old scan jobs and deletes the old outputs of the selected
 #      methods and cases,
-#   4. submits the scans: NN 200, XGB 250, TMVA 384 jobs per case.
+#   4. submits the scans: NN 200, XGB 250 jobs per case.
 #
 # Every scan run is tagged with its model-selection FOM (auc, sigeff, pauc or punzi): outputs, logs and
 # scored samples of ntKp/PbPb23 with FOM auc live in methods/ML_<method>/<method>_outputs/ntKp/PbPb23_auc,
@@ -24,14 +24,14 @@
 # Usage, from any directory on lxplus:
 #   ./fresh_ML_scan.sh                      every method and case, FOM of settings.py
 #   ./fresh_ML_scan.sh sigeff               the same with another FOM (auc, sigeff, pauc, punzi)
-#   ./fresh_ML_scan.sh tmva                 clean and resubmit only the listed methods (nn, xgb, tmva)
+#   ./fresh_ML_scan.sh xgb                  clean and resubmit only the listed methods (nn, xgb)
 #   ./fresh_ML_scan.sh ntKp/PbPb23          clean and resubmit only the listed cases
-#   ./fresh_ML_scan.sh ntKp/PbPb23 tmva     these can be combined; everything else is left alone
+#   ./fresh_ML_scan.sh ntKp/PbPb23 xgb      these can be combined; everything else is left alone
 #   ./fresh_ML_scan.sh --sync-only          steps 1 and 2 only; nothing deleted or submitted
 # =============================================================================
 
 set -eo pipefail
-ML=/eos/user/h/hmarques/Analysis_CODES/selectionER/ML_selection
+ML=/eos/user/h/hmarques/Analysis_CODES/selectionER/ML_selection_V0
 SELECTION=$(dirname "$ML")
 cd "$ML/methods"
 if grep -q "release 8" /etc/redhat-release; then
@@ -48,17 +48,17 @@ CASES=()
 for arg in "$@"; do
   case "$arg" in
     --sync-only) MODE=--sync-only ;;
-    nn|xgb|tmva) METHODS+=("$arg") ;;
+    nn|xgb) METHODS+=("$arg") ;;
     auc|sigeff|pauc|punzi) FOM="$arg" ;;
     */*) CASES+=("$arg") ;;
-    *) echo "Unknown option: $arg (use nn, xgb, tmva, auc, sigeff, pauc, punzi, a case <tree>/<year> of: $ALL_CASES, or --sync-only)"; exit 1 ;;
+    *) echo "Unknown option: $arg (use nn, xgb, auc, sigeff, pauc, punzi, a case <tree>/<year> of: $ALL_CASES, or --sync-only)"; exit 1 ;;
   esac
 done
-[ ${#METHODS[@]} -eq 0 ] && METHODS=(nn xgb tmva)
+[ ${#METHODS[@]} -eq 0 ] && METHODS=(nn xgb)
 [ ${#CASES[@]} -eq 0 ] && read -r -a CASES <<< "$ALL_CASES"
 
 # ---- 1. write the C++ copy of the settings ----------------------------------
-echo "=== 1. Writing methods/ML_tmva/ml_settings.h from settings.py"
+echo "=== 1. Writing methods/ML_common/ml_settings.h from settings.py"
 (source "$VIEW/setup.sh" >/dev/null 2>&1; cd ML_common && PYTHONDONTWRITEBYTECODE=1 python -c 'import ml_samples; ml_samples.write_cpp_settings()')
 
 # ---- 2. check the settings against the input files -------------------------
@@ -136,7 +136,7 @@ myschedd out || true
 shopt -s nullglob
 FOLDERS=(); TAGS=(); TARGETS=()
 for m in "${METHODS[@]}"; do
-  case $m in nn) dir=ML_pytorch; out=nn_outputs;; xgb) dir=ML_xgboost; out=xgb_outputs;; tmva) dir=ML_tmva; out=tmva_outputs;; esac
+  case $m in nn) dir=ML_pytorch; out=nn_outputs;; xgb) dir=ML_xgboost; out=xgb_outputs;; esac
   FOLDERS+=("${dir#ML_}")
   for c in "${CASES[@]}"; do
     tree=${c%/*}; year=${c#*/}
@@ -147,12 +147,12 @@ done
 for c in "${CASES[@]}"; do TAGS+=("${c/\//_}"); done
 EXISTING=(); for d in "${TARGETS[@]}"; do [ -e "$d" ] && EXISTING+=("$d"); done
 
-ML_JOBS="regexp(\"/ML_selection/methods/ML_($(IFS='|'; echo "${FOLDERS[*]}"))/condor_logs/[a-z]+_($(IFS='|'; echo "${TAGS[*]}"))_${FOM}_\", UserLog)"
+ML_JOBS="regexp(\"/ML_selection_V0/methods/ML_($(IFS='|'; echo "${FOLDERS[*]}"))/condor_logs/[a-z]+_($(IFS='|'; echo "${TAGS[*]}"))_${FOM}_\", UserLog)"
 OLD_CLUSTERS=$(condor_q -constraint "$ML_JOBS" -af ClusterId 2>/dev/null | sort -u | tr '\n' ' ')
 echo "Jobs to remove:"
 if [ -n "${OLD_CLUSTERS// }" ]; then
   for cluster in $OLD_CLUSTERS; do
-    echo "  cluster $cluster: $(condor_q $cluster -af UserLog 2>/dev/null | head -1 | sed 's#.*/ML_selection/##'), $(condor_q $cluster -af ClusterId 2>/dev/null | wc -l) jobs"
+    echo "  cluster $cluster: $(condor_q $cluster -af UserLog 2>/dev/null | head -1 | sed 's#.*/ML_selection_V0/##'), $(condor_q $cluster -af ClusterId 2>/dev/null | wc -l) jobs"
   done
 else
   echo "  none"
@@ -195,8 +195,6 @@ for c in "${CASES[@]}"; do
             (cd ML_pytorch && condor_submit -append "tree = $tree" -append "year = $year" -append "fom = $FOM" submit_optuna.sub) ;;
       xgb)  mkdir -p ML_xgboost/xgb_outputs/$tree/${year}_${FOM}/optuna_summaries ML_xgboost/condor_logs
             (cd ML_xgboost && condor_submit -append "tree = $tree" -append "year = $year" -append "fom = $FOM" submit_optuna.sub) ;;
-      tmva) mkdir -p ML_tmva/tmva_outputs/$tree/${year}_${FOM}/optimization ML_tmva/condor_logs
-            (cd ML_tmva && condor_submit -append "tree = $tree" -append "year = $year" -append "fom = $FOM" submit_optimize.sub) ;;
     esac
   done
 done

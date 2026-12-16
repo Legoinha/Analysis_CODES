@@ -53,6 +53,7 @@ XGB_PARAMS = {
 }
 # Output files.
 OUTPUT_MODEL = 'xgb_X3872_vs_sideband_fold{}.json'   # one per fold model
+HISTORY_RANGE = (0.75, 1.0)   # AUC axis of training_history.pdf (CWoLa: its SR-vs-sideband AUC range)
 OUTPUT_REPORT = 'training_report.root'
 OUTPUT_SCORES = 'scores.root'
 
@@ -74,6 +75,19 @@ def configure_case(case_name, fom, features=None, output_dir=None, pt_range=None
     CURRENT_FOM = fom
     CURRENT_FEATURES = list(features or CURRENT_CASE["features"])
     OUTPUT_DIR = Path(output_dir or f"xgb_outputs/{CURRENT_CASE['tree']}/{CURRENT_CASE['year']}_{fom}")
+
+
+def train_model(train, validation, features, params, n_rounds, early_stopping, verbose_eval=VERBOSE_EVAL):
+    """One fold model (the feature study and CWoLa alike): trained on train, early stopping on validation (dicts of x, y,
+    w), on the last metric of params. Returns the model up to its best iteration, the metrics per round, the best
+    iteration and the mean |SHAP| of every input on validation."""
+    dtrain, dval = (xgb.DMatrix(part["x"], label=part["y"], weight=part["w"], feature_names=features) for part in (train, validation))
+    evals_result = {}
+    model = xgb.train(params, dtrain, num_boost_round=n_rounds, evals=[(dtrain, "train"), (dval, "validation")],
+                      early_stopping_rounds=early_stopping, evals_result=evals_result, verbose_eval=verbose_eval)
+    best_iteration = int(model.best_iteration)
+    model = model[: best_iteration + 1]
+    return model, evals_result, best_iteration, np.mean(np.abs(model.predict(dval, pred_contribs=True)[:, :-1]), axis=0)
 
 
 def load_params(path):
@@ -103,8 +117,14 @@ def main(case_name, fom, features=None, params_json=None, output_dir=None,
          max_signal=settings.MAX_SIGNAL, max_background=settings.MAX_BACKGROUND, pt_range=None):
     configure_case(case_name, fom, features, output_dir, pt_range)
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    params, n_rounds, early_stopping = (load_params(params_json) if params_json
-                                        else (XGB_PARAMS, N_ROUNDS, EARLY_STOPPING))
+    # The hyperparameters: a scan summary or JSON dict; else the fixed training of the case (settings.FIXED_XGB, early
+    # stopping on the validation log loss); else the defaults.
+    if params_json:
+        params, n_rounds, early_stopping = load_params(params_json)
+    elif CURRENT_CASE["fixed_training"]:
+        params, n_rounds, early_stopping = settings.FIXED_XGB, settings.FIXED_XGB_ROUNDS, settings.FIXED_XGB_EARLY_STOPPING
+    else:
+        params, n_rounds, early_stopping = XGB_PARAMS, N_ROUNDS, EARLY_STOPPING
 
     print("Training case:", CURRENT_CASE["name"])
     print("Model selection FOM:", CURRENT_FOM)
@@ -116,6 +136,9 @@ def main(case_name, fom, features=None, params_json=None, output_dir=None,
     print("Pre-cut of the skims:", data["pre_cut"])
     print("Signal / background candidates used:", data["stats"]["signal_used"]["entries"], "/", data["stats"]["background_used"])
     print("Background in the Punzi signal window before the classifier cut:", window_bkg)
+    if data["decorrelation"]:
+        np.savez(OUTPUT_DIR / settings.DECORRELATION_FILE, **data["decorrelation"])
+        print("Inputs mass-decorrelated; map saved to", OUTPUT_DIR / settings.DECORRELATION_FILE)
 
     candidates, dat = data["candidates"], data["data"]
     k_folds = settings.K_FOLDS
@@ -125,25 +148,13 @@ def main(case_name, fom, features=None, params_json=None, output_dir=None,
     # spectators of fold k: every candidate once per role.
     roles = {"train": [], "validation": [], "test": []}
     sculpt, spectators = [], {key: [] for key in data["spectators"]}
-    evals_results, best_iterations, importances = [], [], []
+    evals_results, best_iterations, importances, models = [], [], [], []
     for k in range(k_folds):
         print(f"=== model {k} of {k_folds}: test fold {k}, validation fold {(k + 1) % k_folds}")
         tr, va, _ = ml_fom.fold_splits(candidates, k)
-        dtrain, dval = (xgb.DMatrix(part["x"], label=part["y"], weight=part["w"], feature_names=CURRENT_FEATURES) for part in (tr, va))
-        evals_result = {}
-        model = xgb.train(
-            params,
-            dtrain,
-            num_boost_round=n_rounds,
-            evals=[(dtrain, "train"), (dval, "validation")],
-            early_stopping_rounds=early_stopping,
-            evals_result=evals_result,
-            verbose_eval=VERBOSE_EVAL,
-        )
-        print_train_validation_metric_diff(evals_result)
         # The model up to the best iteration of the early stopping: it is the one saved and evaluated.
-        best_iteration = int(model.best_iteration)
-        model = model[: best_iteration + 1]
+        model, evals_result, best_iteration, importance = train_model(tr, va, CURRENT_FEATURES, params, n_rounds, early_stopping)
+        print_train_validation_metric_diff(evals_result)
         for role, fold in (("test", k), ("validation", (k + 1) % k_folds), ("train", (k + 2) % k_folds)):
             part = {name: values[candidates["fold"] == fold] for name, values in candidates.items()}
             roles[role].append({**part, "score": model.predict(xgb.DMatrix(part["x"], feature_names=CURRENT_FEATURES)),
@@ -156,11 +167,13 @@ def main(case_name, fom, features=None, params_json=None, output_dir=None,
             spectators[key].append({"w": part["w"][mine], "bpt": part["bpt"][mine],
                                     "score": model.predict(xgb.DMatrix(part["x"][mine], feature_names=CURRENT_FEATURES))})
         model.save_model(OUTPUT_DIR / OUTPUT_MODEL.format(k))
+        models.append(model)
         # Mean |SHAP| of every input on the validation fold.
-        importances.append(np.mean(np.abs(model.predict(dval, pred_contribs=True)[:, :-1]), axis=0))
+        importances.append(importance)
         evals_results.append(evals_result)
         best_iterations.append(best_iteration)
     print("Saved models to", OUTPUT_DIR / OUTPUT_MODEL.format("<k>"))
+    save_model_card(models, params, CURRENT_FEATURES, best_iterations, np.mean(importances, axis=0))
     splits = {role: {name: np.concatenate([part[name] for part in parts]) for name in parts[0] if name != "x"}
               for role, parts in roles.items()}
     sculpt = {name: np.concatenate([part[name] for part in sculpt]) for name in sculpt[0]}
@@ -179,7 +192,7 @@ def main(case_name, fom, features=None, params_json=None, output_dir=None,
     save_training_history(evals_results, best_iterations)
     save_roc_plot(te["y"], te["score"], te["w"])
     save_shap_importance(importance, CURRENT_FEATURES)
-    save_score_distributions(tr["score"], tr["y"], tr["w"], te["score"], te["y"], te["w"], spectators)
+    save_score_distributions(tr["score"], tr["y"], tr["w"], te["score"], te["y"], te["w"], spectators, validation["punzi_threshold"])
     save_confusion_matrix_plot(te["y"], te["score"], validation["punzi_threshold"], te["w"])
     save_training_report(
         best_iterations=best_iterations,
@@ -207,7 +220,7 @@ def main(case_name, fom, features=None, params_json=None, output_dir=None,
                             "method": "xgb", "sample": CURRENT_CASE["name"], "pt_range": CURRENT_CASE["pt_range"], "fom": CURRENT_FOM,
                             "features": CURRENT_FEATURES, "window_background": window_bkg,
                             "pre_cut": data["pre_cut"], "params": params, "random_state": RANDOM_STATE,
-                            "best_iterations": best_iterations, "k_folds": k_folds,
+                            "best_iterations": best_iterations, "k_folds": k_folds, "decorrelation": CURRENT_CASE["decorrelation"],
                             "importance": dict(zip(CURRENT_FEATURES, (importance / importance.sum()).tolist())),
                             "importance_method": "SHAP (mean |SHAP|, validation fold), mean of the fold models",
                         })
@@ -229,22 +242,44 @@ def print_train_validation_metric_diff(evals_result):
 # Plot Helpers
 # =============================================================================
 
+def save_model_card(models, params, feature_names, best_iterations, importance):
+    """model_card.json and model_card.txt in OUTPUT_DIR (user, 2026-12-08: always a file of what the final model is, to
+    follow it from case to case; scripts/model_cards.py tabulates them): the inputs with their mean |SHAP| share, the
+    hyperparameters, and per fold model its trees (the best iteration + 1) and leaves."""
+    frames = [model.trees_to_dataframe() for model in models]
+    card = {"method": "xgb", "sample": CURRENT_CASE["name"], "features": list(feature_names), "params": params,
+            "importance": dict(zip(feature_names, (np.asarray(importance) / np.sum(importance)).tolist())),
+            "trees": [int(b) + 1 for b in best_iterations], "leaves": [int((f["Feature"] == "Leaf").sum()) for f in frames]}
+    (OUTPUT_DIR / "model_card.json").write_text(json.dumps(card, indent=1, default=str))
+    lines = [f"xgb of {card['sample']}", "inputs (mean |SHAP| share): " + ", ".join(f"{k} {v:.3f}" for k, v in card["importance"].items()),
+             "hyperparameters: " + ", ".join(f"{k} {v}" for k, v in sorted(params.items())),
+             f"per fold model: trees {card['trees']}, leaves {card['leaves']}"]
+    (OUTPUT_DIR / "model_card.txt").write_text("\n".join(lines) + "\n")
+
+
 def save_training_history(evals_results, best_iterations):
-    """The metric per boosting round of every fold model: training solid, validation dashed, best round dotted."""
-    fig, ax = plt.subplots(figsize=(7, 5))
+    """Per boosting round of every fold model, training solid, validation dashed, best round dotted: the first eval metric
+    (AUC; top, always on HISTORY_RANGE, so that the histories of all candidates compare at a glance) and the last one, that
+    of the early stopping (bottom: the log loss, the training loss)."""
+    fig, (ax, ax_loss) = plt.subplots(2, 1, figsize=(7, 8), sharex=True)
     for k, (evals_result, best_iteration) in enumerate(zip(evals_results, best_iterations)):
-        metric = next(iter(evals_result["train"]))
+        metric, stopping = list(evals_result["train"])[0], list(evals_result["train"])[-1]
         train_values, validation_values = evals_result["train"][metric], evals_result["validation"][metric]
         rounds = np.arange(1, len(train_values) + 1)
         gap = train_values[best_iteration] - validation_values[best_iteration]
         ax.plot(rounds, train_values, lw=1.5, color=f"C{k}", label=f"model {k}: best round {best_iteration + 1}, gap {gap:.4f}")
         ax.plot(rounds, validation_values, lw=1.5, ls="--", color=f"C{k}")
-        ax.axvline(best_iteration + 1, color=f"C{k}", ls=":", lw=1)
-    ax.set_xlabel("Boosting round")
+        ax_loss.plot(rounds, evals_result["train"][stopping], lw=1.5, color=f"C{k}")
+        ax_loss.plot(rounds, evals_result["validation"][stopping], lw=1.5, ls="--", color=f"C{k}")
+        for axis in (ax, ax_loss):
+            axis.axvline(best_iteration + 1, color=f"C{k}", ls=":", lw=1)
     ax.set_ylabel(f"{metric.upper()} (training solid, validation dashed)")
-    ax.set_title("Training History")
-    ax.grid(alpha=0.3)
-    ax.legend(fontsize=8)
+    ax.set_ylim(*HISTORY_RANGE)
+    ax.legend(fontsize=8, loc="lower right")
+    ax_loss.set_xlabel("Boosting round")
+    ax_loss.set_ylabel(f"{stopping} (training solid, validation dashed)")
+    for axis in (ax, ax_loss):
+        axis.grid(alpha=0.3)
     fig.tight_layout()
     ml_plots.label_sample(fig, CURRENT_CASE["label"])
     fig.savefig(OUTPUT_DIR / "training_history.pdf")
@@ -297,9 +332,9 @@ def save_shap_importance(mean_abs_shap, feature_names):
 SPECTATOR_STYLES = (("gold", "--"), ("tab:purple", ":"), ("tab:green", "-."))
 
 
-def save_score_distributions(score_train, y_train, w_train, score_test, y_test, w_test, spectators):
+def save_score_distributions(score_train, y_train, w_train, score_test, y_test, w_test, spectators, threshold):
     """Normalized signal and background scores, train and test, with the prompt spectator MC samples of the
-    case (not the nonprompt ones), and the test-train difference."""
+    case (not the nonprompt ones), the working point (threshold, dashed) and the test-train difference."""
     bins = np.linspace(0.0, 1.0, 21)
     bin_centers = 0.5 * (bins[1:] + bins[:-1])
     fig, (ax, ax_diff) = plt.subplots(
@@ -327,6 +362,8 @@ def save_score_distributions(score_train, y_train, w_train, score_test, y_test, 
     for (key, part), (color, style) in zip(prompt.items(), SPECTATOR_STYLES):
         ax.hist(part["score"], bins=bins, weights=part["w"] / np.sum(part["w"]), histtype="step", lw=2, linestyle=style,
                 color=color, label=CURRENT_CASE["inputs"][key]["label"])
+    for axis in (ax, ax_diff):
+        axis.axvline(threshold, color="black", ls="--", lw=1, label=f"working point: score >= {threshold:.4f}" if axis is ax else None)
     ax_diff.axhline(0.0, color="gray", lw=1)
 
     ax.set_ylabel("Normalized entries")

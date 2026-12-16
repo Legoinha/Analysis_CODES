@@ -54,7 +54,10 @@ whose trials all fail the overtraining test records `best_value` null.
 python XGB_train.py --case ntKp/PbPb23 --fom auc --params-json xgb_outputs/ntKp/PbPb23_auc/optuna_summaries/<best>.json
 ```
 
-Without `--params-json` the defaults `XGB_PARAMS` are used. `--features` overrides the inputs,
+Without `--params-json` a case with `fixed_training` (the per-year ntmix cases) trains `settings.FIXED_XGB`,
+stopping early on the validation log loss (the last `eval_metric`), with its inputs as they are (with a
+`decorrelation` in the case, the map in `decorrelation.npz` next to the models, applied by `XGB_apply.py`);
+any other case uses the defaults `XGB_PARAMS`. `--features` overrides the inputs,
 `--output-dir` the output folder. The training also writes `scores.root`, the input of the feature-study
 metrics. `training_report.root` stores the configuration, sample statistics, AUC and weighted KS metrics,
 best iteration, ROC curve, training history, confusion matrix, SHAP importance, and score distributions.

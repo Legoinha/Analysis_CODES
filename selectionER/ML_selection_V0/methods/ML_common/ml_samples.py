@@ -16,7 +16,9 @@ case(name) gathers everything about it: its settings, the test variant applied, 
 - load_training_data: signal MC and DATA sidebands from the skims, subsampled and balanced, each candidate
   with its fold (EvtNo % settings.K_FOLDS, ml_fom.fold_splits), every DATA candidate of the skim (the NN
   mass penalty and the sculpting check) and the spectator MC samples (for their efficiencies).
-- write_cpp_settings: the C++ copy of settings.py for TMVA and optimalCUT_X_punzi.C.
+- decorrelation_map, decorrelate, input_matrix: the mass decorrelation of the inputs (the cases with a decorrelation,
+  CWoLa), every input replaced by its background quantile at the mass of the candidate.
+- write_cpp_settings: the C++ copy of settings.py for optimalCUT_X_punzi.C.
 """
 import copy
 import os
@@ -34,7 +36,7 @@ import settings
 import ml_fom
 
 
-ML_SELECTION = "/eos/user/h/hmarques/Analysis_CODES/selectionER/ML_selection"
+ML_SELECTION = "/eos/user/h/hmarques/Analysis_CODES/selectionER/ML_selection_V0"
 VARIANT = os.environ.get("ML_VARIANT", "")
 # Batch jobs (ML_USE_XROOTD=1) read the /eos/ files through XRootD.
 XROOTD = "root://eosuser.cern.ch/" if os.environ.get("ML_USE_XROOTD") == "1" else ""
@@ -110,8 +112,14 @@ DERIVED = {
     "BtrkLeaddR": (TRACKS, lambda a: np.where(a["Btrk1Pt"] >= a["Btrk2Pt"], a["Btrk1dR"], a["Btrk2dR"])),
     "BtrkLeadSubdRRatio": (TRACKS, lambda a: np.where(a["Btrk1Pt"] >= a["Btrk2Pt"], a["Btrk1dR"] / a["Btrk2dR"], a["Btrk2dR"] / a["Btrk1dR"])),
     "BmuLeaddR": (MUONS, lambda a: np.where(a["Bmu1pt"] >= a["Bmu2pt"], *muon_delta_r(a))),
+    "Bmu2dR": (MUONS, lambda a: muon_delta_r(a)[1]),
     "BmuLeadSubdRRatio": (MUONS, lambda a: (lambda d: np.where(a["Bmu1pt"] >= a["Bmu2pt"], d[0] / d[1], d[1] / d[0]))(muon_delta_r(a))),
     "BtrkMuLeadPtRatio": (["BtrkLeadPt", "BmuLeadPt"], lambda a: a["BtrkLeadPt"] / a["BmuLeadPt"]),
+    # The muon pT imbalance, as the flat BtrkPtimb of the tracks (2026-12-07, user's set1plus and set1extra).
+    "BmuPtimb": (["BmuLeadPt", "BmuSubPt"], lambda a: (a["BmuLeadPt"] - a["BmuSubPt"]) / (a["BmuLeadPt"] + a["BmuSubPt"])),
+    # The larger and smaller |dxy| of the two tracks to the primary vertex (cm; 2026-12-02, user's sets).
+    "BtrkMaxDxy": (["Btrk1Dxy1", "Btrk2Dxy1"], lambda a: np.maximum(np.abs(a["Btrk1Dxy1"]), np.abs(a["Btrk2Dxy1"]))),
+    "BtrkMinDxy": (["Btrk1Dxy1", "Btrk2Dxy1"], lambda a: np.minimum(np.abs(a["Btrk1Dxy1"]), np.abs(a["Btrk2Dxy1"]))),
     "BujCosHel": (DAUGHTERS, lambda a: helicity_cosine(a, 0)),
     "BtktkCosHel": (DAUGHTERS, lambda a: helicity_cosine(a, 2)),
 }
@@ -144,6 +152,8 @@ def case(name, variant=VARIANT, pt_range=None):
       spectators              the input keys other than data and signal
       universe                every feature a model may use (production, pool and sets): the skims carry each
                               (and the flat branches of the derived and _log ones)
+      decorrelation           the mass decorrelation of the inputs (decorrelation_map), None without
+      fixed_training          no hyperparameter scan: every training with settings.FIXED_XGB / FIXED_NN
       training_sideband_cut   the training sidebands as a ROOT cut
       skim_dir                the skims"""
     tree, year = name.split("/")
@@ -153,7 +163,8 @@ def case(name, variant=VARIANT, pt_range=None):
                        "data_thinning": settings.DATA_THINNING[tree],
                        "xgb_max_depth": settings.XGB_MAX_DEPTH[tree], "xgb_min_child_weight": settings.XGB_MIN_CHILD_WEIGHT[tree],
                        "threshold_step": settings.THRESHOLD_STEP[tree], "auc_gap_sigma": settings.AUC_GAP_SIGMA[tree],
-                       "sets": settings.FEATURE_SETS[tree], **settings.CASES[tree][year]})
+                       "sets": settings.FEATURE_SETS[tree], "decorrelation": None, "fixed_training": False,
+                       **settings.CASES[tree][year]})
     c.update({"name": name, "tree": tree, "year": year, "label": f"{tree} {year}", "pt_range": None, "pt_label": ""})
     if pt_range:
         low, high = pt_range
@@ -225,6 +236,58 @@ def cut_mask(arrays, cut):
 
 
 # =============================================================================
+# Mass decorrelation of the inputs
+# =============================================================================
+
+def decorrelation_map(arrays, features, dc):
+    """The background quantiles of every input of features versus the mass, from arrays (DATA: the features and Bmass):
+    at dc["levels"] in dc["bin"] mass bins of dc["range"] away from every mass of dc["excluded"] (+-dc["gap"]: no
+    signal enters the map), a polynomial in the mass per level (dc["degree"]). Returns {"levels", "mass" (a 1 MeV grid
+    over dc["grid"]), "range", feature: its polynomial coefficients (degree + 1 x levels)}, what decorrelate reads
+    (saved with the models, settings.DECORRELATION_FILE)."""
+    bmass = np.asarray(arrays["Bmass"], np.float64)
+    low, high = dc["range"]
+    edges = np.arange(low, high + 1e-9, dc["bin"])
+    bins = [(lo, hi) for lo, hi in zip(edges[:-1], edges[1:]) if all(hi <= m - dc["gap"] or lo >= m + dc["gap"] for m in dc["excluded"])]
+    centre = 0.5 * (low + high)
+    result = {"levels": np.asarray(dc["levels"], np.float64), "mass": np.arange(dc["grid"][0], dc["grid"][1] + 1e-9, 0.001),
+              "range": np.asarray(dc["range"], np.float64)}
+    for f in features:
+        values = np.asarray(arrays[f], np.float64)
+        quantiles = np.array([np.quantile(values[(bmass >= lo) & (bmass < hi)], dc["levels"]) for lo, hi in bins])
+        result[f] = np.polynomial.polynomial.polyfit([0.5 * (lo + hi) - centre for lo, hi in bins], quantiles, dc["degree"])
+    return result
+
+
+def decorrelate(dc_map, feature, values, bmass):
+    """The level of every value of feature among the quantile curves of dc_map (decorrelation_map: the polynomials on
+    its mass grid, outside its range those of the edges, kept increasing with the level) at the grid point of its mass
+    (outside the grid the edge one), clamped to the outer levels: the background quantile, uniform for the background
+    at every mass."""
+    low, high = dc_map["range"]
+    curves = np.polynomial.polynomial.polyval(np.clip(dc_map["mass"], low, high) - 0.5 * (low + high), dc_map[feature])
+    curves = np.maximum.accumulate(curves.T, axis=1)
+    slot = np.clip(np.rint((bmass - dc_map["mass"][0]) / 0.001).astype(np.int64), 0, len(curves) - 1)
+    order = np.argsort(slot, kind="stable")
+    bounds = np.searchsorted(slot[order], np.arange(len(curves) + 1))
+    result = np.empty(len(values), np.float32)
+    for i in range(len(curves)):
+        entries = order[bounds[i]:bounds[i + 1]]
+        result[entries] = np.interp(values[entries], curves[i], dc_map["levels"])
+    return result
+
+
+def input_matrix(arrays, features, dc_map=None):
+    """The inputs features of arrays (flat branches with the computed features, add_computed_features), float32, one
+    column each; with dc_map (decorrelation_map) every one replaced by its background quantile at the Bmass of the
+    candidate."""
+    if dc_map is None:
+        return np.column_stack([np.asarray(arrays[f], np.float32) for f in features])
+    bmass = np.asarray(arrays["Bmass"], np.float64)
+    return np.column_stack([decorrelate(dc_map, f, np.asarray(arrays[f], np.float64), bmass) for f in features])
+
+
+# =============================================================================
 # Training data
 # =============================================================================
 
@@ -251,6 +314,10 @@ def load_training_data(c, features, max_signal, max_background, random_state, wi
     keeps only the candidates of its bin, of every sample: idx then counts the skim entries of the bin, and the
     pre-cut returned holds the bin.
 
+    With c["decorrelation"], every input of every sample is its background quantile at the mass of the candidate
+    (input_matrix), with the map fitted on the DATA of the skim (of the pT bin), returned as "decorrelation" (None
+    without).
+
     with_extras also returns "spectators": x, w, bpt and fold of every spectator MC sample of the case.
     """
     features = list(features)
@@ -262,7 +329,8 @@ def load_training_data(c, features, max_signal, max_background, random_state, wi
         signal, data = ({k: v[mask] for k, v in arrays.items()} for arrays, mask in zip((signal, data), masks))
     bmass = np.asarray(data["Bmass"], dtype=np.float64)
     sideband = np.any([(bmass > low) & (bmass < high) for low, high in c["training_sidebands"]], axis=0)
-    data_x = np.column_stack([np.asarray(data[f], np.float32) for f in features])
+    dc_map = decorrelation_map(data, features, c["decorrelation"]) if c["decorrelation"] else None
+    data_x = input_matrix(data, features, dc_map)
     data_fold = (np.asarray(data["EvtNo"], np.uint64) % settings.K_FOLDS).astype(np.int64)
 
     n_signal, n_sideband = len(signal["Bmass"]), int(sideband.sum())
@@ -276,7 +344,7 @@ def load_training_data(c, features, max_signal, max_background, random_state, wi
     w_sig = (w_sig * (target_class_sum / np.sum(w_sig))).astype(np.float32)
     w_bkg = np.full(len(bkg_idx), target_class_sum / len(bkg_idx), dtype=np.float32)
     candidates = {
-        "x": np.vstack([np.column_stack([np.asarray(signal[f], np.float32) for f in features])[sig_idx], data_x[bkg_idx]]),
+        "x": np.vstack([input_matrix(signal, features, dc_map)[sig_idx], data_x[bkg_idx]]),
         "y": np.concatenate([np.ones(len(sig_idx), np.float32), np.zeros(len(bkg_idx), np.float32)]),
         "w": np.concatenate([w_sig, w_bkg]),
         "bmass": np.concatenate([signal["Bmass"][sig_idx], bmass[bkg_idx]]).astype(np.float64),
@@ -296,6 +364,7 @@ def load_training_data(c, features, max_signal, max_background, random_state, wi
                  "weight": ml_fom.data_weights(bmass, c).astype(np.float32)},
         "window_background": ml_fom.window_background(bmass, c),
         "pre_cut": pre_cut,
+        "decorrelation": dc_map,
         "stats": {
             "signal_selected": weight_stats(signal[MC_WEIGHT_BRANCH]),
             "signal_used": weight_stats(signal[MC_WEIGHT_BRANCH][sig_idx]),
@@ -307,11 +376,11 @@ def load_training_data(c, features, max_signal, max_background, random_state, wi
     if with_extras:
         result["spectators"] = {}
         for key in c["spectators"]:
-            spectator = read_branches(c["inputs"][key]["skim"], c["inputs"][key]["tree"], features + ["Bpt", "EvtNo", MC_WEIGHT_BRANCH])[1]
+            spectator = read_branches(c["inputs"][key]["skim"], c["inputs"][key]["tree"], features + ["Bmass", "Bpt", "EvtNo", MC_WEIGHT_BRANCH])[1]
             if c["pt_range"]:
                 mask = (spectator["Bpt"] >= low) & (spectator["Bpt"] < high)
                 spectator = {k: v[mask] for k, v in spectator.items()}
-            result["spectators"][key] = {"x": np.column_stack([np.asarray(spectator[f], np.float32) for f in features]),
+            result["spectators"][key] = {"x": input_matrix(spectator, features, dc_map),
                                          "w": np.asarray(spectator[MC_WEIGHT_BRANCH], np.float64),
                                          "bpt": np.asarray(spectator["Bpt"], np.float64),
                                          "fold": (np.asarray(spectator["EvtNo"], np.uint64) % settings.K_FOLDS).astype(np.int64)}
@@ -323,33 +392,25 @@ def load_training_data(c, features, max_signal, max_background, random_state, wi
 # =============================================================================
 
 def write_cpp_settings():
-    """methods/ML_tmva/ml_settings.h, the settings TMVA and optimalCUT_X_punzi.C read, written from
-    settings.py: every case, and every case of every test variant under "<tree>/<year>:<variant>". The
-    file is written only when its content changes."""
+    """methods/ML_common/ml_settings.h, the settings optimalCUT_X_punzi.C reads, written from settings.py: every
+    case, and every case of every test variant under "<tree>/<year>:<variant>". The file is written only when its
+    content changes."""
     cases = []
     for variant, names in VARIANT_CASES.items():
         for name in names:
             c = case(name, variant)
-            inputs = ",\n".join(f'       {{"{key}", {{"{part["tree"]}", "{part["kind"]}", "{part["label"]}", "{part["file"]}"}}}}'
-                                for key, part in c["inputs"].items())
-            spectators = ", ".join(f'"{key}"' for key in c["spectators"])
-            features = ", ".join(f'"{f}"' for f in c["features"])
+            inputs = ",\n".join(f'       {{"{key}", {{"{part["tree"]}", "{part["label"]}"}}}}' for key, part in c["inputs"].items())
             pt_bins = ", ".join(repr(float(b)) for b in c["pt_bins"])
             sides = ", ".join(str(s) for s in c["punzi_sides"])
             cases.append(
                 f'   {{"{name}{":" + variant if variant else ""}",\n'
                 f'    {{"{c["tree"]}", "{c["year"]}",\n'
                 f'     {{\n{inputs}\n     }},\n'
-                f'     {{{spectators}}},\n'
-                f'     {{{features}}},\n'
-                f'     "{c["training_sideband_cut"]}",\n'
                 f'     {c["peak"]!r}, {c["punzi_half_width"]!r}, {c["punzi_sideband_start"]!r}, {c["punzi_sideband_width"]!r},\n'
                 f'     {{{sides}}},\n'
-                f'     {{{pt_bins}}},\n'
-                f'     "{c["skim_dir"]}",\n'
-                f'     {c["threshold_step"]!r}, {c["auc_gap_sigma"]!r}}}}}')
+                f'     {{{pt_bins}}}}}}}')
     text = f"""// Written from ML_selection/settings.py by ml_samples.write_cpp_settings(): edit settings.py, not this file.
-// The settings of TMVA (TMVA_config.h) and of optimalCUT_X_punzi.C.
+// The settings of optimalCUT_X_punzi.C.
 #ifndef ML_SETTINGS_H
 #define ML_SETTINGS_H
 
@@ -361,32 +422,23 @@ def write_cpp_settings():
 namespace MLSettings {{
 
 struct Input {{
-   TString tree;    // in the flat file and the skim
-   TString kind;    // tag of the skim and scored files
+   TString tree;    // in the flat file
    TString label;
-   TString file;    // flat file
 }};
 
-// One case, "<tree>/<year>" (in a test variant "<tree>/<year>:<variant>"): its inputs (data, signal
-// and spectators), production features, training sidebands, Punzi window and sidebands around the peak
-// (GeV) and the sides of these (-1 below the peak, +1 above), pT bins of optimalCUT_X_punzi.C, skim
-// folder, step of the Punzi threshold grid, and sigma of the overtraining AUC-gap limit.
+// One case, "<tree>/<year>" (in a test variant "<tree>/<year>:<variant>"): its inputs (data, signal and
+// spectators), Punzi window and sidebands around the peak (GeV), the sides of these (-1 below the peak, +1
+// above) and the pT bins of optimalCUT_X_punzi.C.
 struct Case {{
    TString tree;
    TString year;
    std::map<TString, Input> inputs;
-   std::vector<TString> spectators;
-   std::vector<TString> features;
-   TString trainingSidebandCut;
    double peak;
    double punziHalfWidth;
    double punziSidebandStart;
    double punziSidebandWidth;
    std::vector<int> punziSides;
    std::vector<double> ptBins;
-   TString skimDir;
-   double thresholdStep;
-   double aucGapSigma;
 }};
 
 static const std::map<TString, Case> CASES = {{
@@ -394,20 +446,14 @@ static const std::map<TString, Case> CASES = {{
 }};
 
 static const TString MC_WEIGHT_BRANCH = "{settings.MC_WEIGHT_BRANCH}";
-static const Long64_t MAX_SIGNAL = {settings.MAX_SIGNAL};
-static const Long64_t MAX_BACKGROUND = {settings.MAX_BACKGROUND};
-static const double BKG_EFF_TARGET = {settings.BKG_EFF_TARGET!r};
-static const double PAUC_MAX_BKG_EFF = {settings.PAUC_MAX_BKG_EFF!r};
 static const double PUNZI_A = {settings.PUNZI_A!r};
 static const double PUNZI_B = {settings.PUNZI_B!r};
 static const double PUNZI_MIN_BACKGROUND = {settings.PUNZI_MIN_BACKGROUND!r};
-static const double KS_PVALUE_MIN = {settings.KS_PVALUE_MIN!r};
-static const double MAX_AUC_GAP = {settings.MAX_AUC_GAP!r};
 
 }} // namespace MLSettings
 
 #endif
 """
-    path = Path(__file__).resolve().parents[1] / "ML_tmva" / "ml_settings.h"
+    path = Path(__file__).resolve().parent / "ml_settings.h"
     if not path.exists() or path.read_text() != text:
         path.write_text(text)

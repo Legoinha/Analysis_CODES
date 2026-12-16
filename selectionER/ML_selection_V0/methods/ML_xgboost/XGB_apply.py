@@ -23,10 +23,10 @@ KINDS = sorted({kind for inputs in ml_samples.settings.INPUTS.values() for _, ki
 
 def score_sample(models, part, output_path, step_size, metadata):
     """One flat file of the case with the XGB scores added, one branch per training ({branch: (its
-    K_FOLDS fold models, their features)}), each on every candidate by the fold model of its event (EvtNo %
+    K_FOLDS fold models, their features, the decorrelation map of the training or None)}), each on every candidate by the fold model of its event (EvtNo %
     K_FOLDS): the model that never saw the candidate, for the MC of the training as for every other sample. The
-    derived and _log inputs are computed from the flat branches (ml_samples.add_computed_features). The scored
-    tree keeps only the flat branches."""
+    derived and _log inputs are computed from the flat branches (ml_samples.add_computed_features), and mass-decorrelated
+    with the map of the training when it has one (ml_samples.input_matrix). The scored tree keeps only the flat branches."""
     total_entries = 0
     print(f"Scoring {part['label']}: {part['file']}")
     # Written on local disk, then copied: uproot writing straight to the EOS fuse mount left corrupt baskets.
@@ -44,9 +44,9 @@ def score_sample(models, part, output_path, step_size, metadata):
                 arrays = dict(arrays)
                 inputs = dict(arrays)
                 fold = (np.asarray(arrays["EvtNo"], np.uint64) % ml_samples.settings.K_FOLDS).astype(np.int64)
-                for branch, (fold_models, feature_names) in models.items():
+                for branch, (fold_models, feature_names, dc_map) in models.items():
                     ml_samples.add_computed_features(inputs, feature_names)
-                    features = np.column_stack([np.asarray(inputs[name], dtype=np.float32) for name in feature_names])
+                    features = ml_samples.input_matrix(inputs, feature_names, dc_map)
                     score = np.empty(len(fold), np.float32)
                     for k, fold_model in enumerate(fold_models):
                         mine = fold == k
@@ -98,13 +98,15 @@ def main():
             report = json.loads(report_file["metadata_json"])
         print(f"Loaded models {c['pt_label']}:", model_path, "features:", ", ".join(feature_names))
         tag = f"_{c['pt_label']}" if pt_range else ""
-        models[SCORE_BRANCH + tag] = (fold_models, feature_names)
+        dc_map = dict(np.load(train_cfg.OUTPUT_DIR / ml_samples.settings.DECORRELATION_FILE)) if c["decorrelation"] else None
+        models[SCORE_BRANCH + tag] = (fold_models, feature_names, dc_map)
         metadata.update({
             f"model{tag}": str(model_path) if model_path.is_absolute() else f"ML_selection/methods/{SCRIPT_DIR.name}/{model_path}",
             f"features{tag}": ",".join(feature_names),
             # The fixed input set (settings.FEATURE_SETS) the model's inputs are, if any.
             f"feature_set{tag}": ",".join(name for name, features in c["sets"].items() if features == feature_names),
             f"pre_cut{tag}": report["signal_cut"],
+            f"decorrelated{tag}": str(dc_map is not None),
             "mc_weight": report["mc_weight_branch"],
         })
     if args.pt_bins:

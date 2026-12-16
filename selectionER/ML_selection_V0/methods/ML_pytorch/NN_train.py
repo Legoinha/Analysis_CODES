@@ -17,6 +17,7 @@ from sklearn.metrics import auc as sklearn_auc, confusion_matrix, roc_auc_score,
 import sklearn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "ML_common"))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "ML_qml"))
 import ml_fom
 import ml_samples
 import ml_plots
@@ -32,7 +33,9 @@ from ml_samples import settings
 # Features passed through log1p before standardization (heavy-tailed inputs) are settings.LOG_FEATURES,
 # by flat-tree name. The transform is stored inside the model.
 # Sample size: settings.MAX_SIGNAL and MAX_BACKGROUND. A training is settings.K_FOLDS models (ml_fom.fold_splits),
-# each with the mass penalty lambda x dCor^2(score, Bmass) on the DATA of its training folds (settings.DISCO_*).
+# each with the loss params["loss"] (settings.NN_LOSSES, batch_loss) and the mass penalty lambda x dCor^2(score, Bmass)
+# on the DATA of its training folds (settings.DISCO_*; lambda 0 since 2026-12-07). The network is the MLP, or with
+# params["architecture"] the kernel SVMs and the variational quantum classifier of ML_qml (build_model).
 RANDOM_STATE = 42
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -54,9 +57,13 @@ NN_PARAMS = {
     "lr_patience": 4,
     "weight_decay": 3.638079234932926e-06,
     "disco_lambda": 10.0,
+    "loss": "bce",
+    "pretrain_epochs": 0,
+    "monitor": "auc",
 }
 # Output files.
 OUTPUT_MODEL = 'nn_X3872_vs_sideband_fold{}.pt'   # one per fold model
+HISTORY_RANGE = (0.75, 1.0)   # AUC axis of training_history.pdf (CWoLa: its SR-vs-sideband AUC range)
 OUTPUT_REPORT = 'training_report.root'
 OUTPUT_SCORES = 'scores.root'
 
@@ -117,13 +124,20 @@ class X3872Classifier(nn.Module):
 
 
 def build_model(n_features, params):
-    return X3872Classifier(
-        n_features=n_features,
-        hidden_layers=int(params["hidden_layers"]),
-        hidden_units=int(params["hidden_units"]),
-        dropout=float(params["dropout"]),
-        activation=params["activation"],
-    )
+    """The MLP, or with params["architecture"] (settings.QML_METHODS: svm, qsvm, vqc) the network of ML_qml behind the same
+    preprocessing (ML_qml/README.md). The models before 2026-12-07 have no architecture: MLPs."""
+    if params.get("architecture", "mlp") == "mlp":
+        return X3872Classifier(
+            n_features=n_features,
+            hidden_layers=int(params["hidden_layers"]),
+            hidden_units=int(params["hidden_units"]),
+            dropout=float(params["dropout"]),
+            activation=params["activation"],
+        )
+    import qml_architectures   # here: Qiskit, from the venv of ML_qml/run_qml_batch.sh, only for these networks
+    model = X3872Classifier(n_features=n_features, hidden_layers=0, hidden_units=1, dropout=0.0, activation="silu")
+    model.network = qml_architectures.network(n_features, params)
+    return model
 
 
 def fit_preprocessing(model, x_train, feature_names):
@@ -171,17 +185,43 @@ def predict_scores(model, x, device=None, batch_size=65536):
     return torch.cat(scores).numpy().astype(np.float32)
 
 
+def batch_loss(logits, y, w, loss, params, window_bkg):
+    """The loss `loss` (settings.NN_LOSSES, and squared_hinge, the loss of the SVMs of ML_qml) of a batch of logits, labels y
+    (1 signal, 0 background) and weights w. window_bkg: the background in the Punzi window before any cut
+    (ml_fom.window_background), the B of the punzi loss."""
+    if loss == "squared_hinge":
+        return torch.sum(w * torch.clamp(1.0 - (2.0 * y - 1.0) * logits, min=0.0) ** 2) / torch.sum(w)
+    bce = nn.functional.binary_cross_entropy_with_logits(logits, y, reduction="none")
+    if loss == "bce":
+        return torch.sum(bce * w) / torch.sum(w)
+    if loss == "focal":
+        return torch.sum((1.0 - torch.exp(-bce)) ** float(params["focal_gamma"]) * bce * w) / torch.sum(w)
+    signal, background = y == 1, y == 0
+    if loss == "punzi":
+        score = torch.sigmoid(logits)
+        efficiency = torch.sum(score[signal] * w[signal]) / torch.sum(w[signal])
+        b = window_bkg * torch.sum(score[background] * w[background]) / torch.sum(w[background])
+        a, n_sigma, sqrt_b = settings.PUNZI_A, settings.PUNZI_B, torch.sqrt(b)
+        return -efficiency / (n_sigma**2 / 2.0 + a * sqrt_b + n_sigma / 2.0 * torch.sqrt(n_sigma**2 + 4.0 * a * sqrt_b + 4.0 * b))
+    # auc and pauc: -log sigmoid(z_s - z_b) of every signal-background pair (pauc: the pauc_fraction highest-scored background).
+    z_b, w_b = logits[background], w[background]
+    if loss == "pauc":
+        z_b, top = torch.topk(z_b, int(np.ceil(float(params["pauc_fraction"]) * len(z_b))))
+        w_b = w_b[top]
+    pairs = nn.functional.softplus(z_b[None, :] - logits[signal][:, None])
+    return torch.sum(w[signal][:, None] * pairs * w_b[None, :]) / (torch.sum(w[signal]) * torch.sum(w_b))
+
+
 @torch.no_grad()
-def evaluate_loss(model, x_tensor, y_tensor, w_tensor, device, batch_size=65536):
+def evaluate_loss(model, x_tensor, y_tensor, w_tensor, batches, loss, params, window_bkg, device):
+    """The loss of the candidates in the given batches (index tensors, fixed from epoch to epoch): the mean of the batch
+    losses weighted by the batch weights (the weighted mean over the candidates for bce and focal)."""
     model.eval()
     loss_sum = 0.0
     weight_sum = 0.0
-    for start in range(0, len(x_tensor), batch_size):
-        xb = x_tensor[start:start + batch_size].to(device)
-        yb = y_tensor[start:start + batch_size].to(device)
-        wb = w_tensor[start:start + batch_size].to(device)
-        loss = nn.functional.binary_cross_entropy_with_logits(model(xb), yb, reduction="none")
-        loss_sum += float(torch.sum(loss * wb))
+    for index in batches:
+        wb = w_tensor[index].to(device)
+        loss_sum += float(batch_loss(model(x_tensor[index].to(device)), y_tensor[index].to(device), wb, loss, params, window_bkg)) * float(torch.sum(wb))
         weight_sum += float(torch.sum(wb))
     return loss_sum / weight_sum
 
@@ -201,17 +241,25 @@ def distance_correlation(x, y, w):
 
 def train_network(
     x_train, y_train, w_train, x_val, y_val, w_val, penalty,
-    params, max_epochs, early_stopping, feature_names,
+    params, max_epochs, early_stopping, feature_names, window_bkg,
     verbose_eval=0, seed=RANDOM_STATE, epoch_callback=None,
 ):
-    """Train one network with early stopping on the weighted validation AUC.
+    """Train one network with the loss params["loss"] (batch_loss; BCE for its first params["pretrain_epochs"] epochs) and
+    early stopping on params["monitor"]: the weighted validation AUC ("auc", the default NN_PARAMS) or the validation value
+    of the training loss ("loss", in the batches of the training size, fixed); the learning rate follows the same quantity
+    (its schedule starts again when the pretraining ends), and the epoch kept is the best one after the pretraining. The
+    batches split the shuffled candidates into equal parts of at most params["batch_size"] (every pair loss needs both
+    classes in a batch). With any loss but bce, the scores are then calibrated: sigmoid(a z + b) fitted to the weighted BCE
+    of the validation candidates, folded into the last layer (the ranking unchanged), so that a cut grid of fixed steps
+    resolves them. window_bkg: the B of the punzi loss (batch_loss). History: on 2026-12-04 the trainings followed the
+    validation BCE; on 2026-12-05 the fixed training followed the label-1 efficiency at 2% of the sideband DATA ("tail",
+    removed) and averaged its 5 best epochs (removed with it).
 
     penalty: (x, bmass, weight) of the DATA of the training folds in sculpting_range. Every step adds params["disco_lambda"] x
     dCor^2(score, Bmass) of DISCO_BATCH of them, scored with the BatchNorm running statistics and without
     dropout, as the model scores; history["disco"] is dCor^2 on a fixed 4 x DISCO_BATCH of them per epoch.
-    Returns (model, history, best_epoch). The returned model carries the
-    weights from the best epoch. epoch_callback(epoch, validation_scores) may
-    raise to stop training (used for Optuna pruning).
+    Returns (model, history, best_epoch). The returned model carries the weights from the best epoch.
+    epoch_callback(epoch, validation_scores) may raise to stop training (used for Optuna pruning).
     """
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -225,13 +273,6 @@ def train_network(
         lr=float(params["learning_rate"]),
         weight_decay=float(params["weight_decay"]),
     )
-    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
-        optimizer,
-        mode="max",
-        factor=float(params["lr_factor"]),
-        patience=int(params["lr_patience"]),
-    )
-
     x_train_t = torch.as_tensor(np.asarray(x_train, dtype=np.float32))
     y_train_t = torch.as_tensor(np.asarray(y_train, dtype=np.float32))
     w_train_t = torch.as_tensor(np.asarray(w_train, dtype=np.float32))
@@ -241,9 +282,12 @@ def train_network(
 
     penalty_x, penalty_mass, penalty_w = (torch.as_tensor(np.asarray(a, dtype=np.float32)) for a in penalty)
     disco_lambda = float(params["disco_lambda"])
-    batch_size = int(params["batch_size"])
+    pretrain = int(params["pretrain_epochs"])
     generator = torch.Generator().manual_seed(seed)
-    monitor = torch.randint(0, len(penalty_x), (4 * settings.DISCO_BATCH,), generator=generator)
+    n_train_batches, n_val_batches = (int(np.ceil(len(a) / int(params["batch_size"]))) for a in (x_train_t, x_val_t))
+    fixed_batches = {name: torch.tensor_split(torch.randperm(len(a), generator=generator), n)
+                     for name, a, n in (("train", x_train_t, n_train_batches), ("validation", x_val_t, n_val_batches))}
+    disco_pick = torch.randint(0, len(penalty_x), (4 * settings.DISCO_BATCH,), generator=generator)
     history = {
         "epoch": [],
         "train_loss": [],
@@ -253,24 +297,21 @@ def train_network(
         "learning_rate": [],
         "disco": [],
     }
-    best_auc = -np.inf
-    best_epoch = 0
-    best_state = copy.deepcopy(model.state_dict())
+    best = (-np.inf, 0, None)   # (monitored value, epoch, weights) of the best epoch
     epochs_without_improvement = 0
 
     for epoch in range(1, max_epochs + 1):
+        loss_name = "bce" if epoch <= pretrain else params["loss"]
+        if epoch in (1, pretrain + 1):
+            scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="max", factor=float(params["lr_factor"]),
+                                                                   patience=int(params["lr_patience"]))
         model.train()
-        permutation = torch.randperm(len(x_train_t), generator=generator)
-        for start in range(0, len(permutation), batch_size):
-            index = permutation[start:start + batch_size]
-            if len(index) < 2:
-                continue  # BatchNorm needs at least two entries in training mode.
+        for index in torch.tensor_split(torch.randperm(len(x_train_t), generator=generator), n_train_batches):
             xb = x_train_t[index].to(device)
             yb = y_train_t[index].to(device)
             wb = w_train_t[index].to(device)
             optimizer.zero_grad(set_to_none=True)
-            loss = nn.functional.binary_cross_entropy_with_logits(model(xb), yb, reduction="none")
-            loss = torch.sum(loss * wb) / torch.sum(wb)
+            loss = batch_loss(model(xb), yb, wb, loss_name, params, window_bkg)
             if disco_lambda > 0.0:
                 pick = torch.randint(0, len(penalty_x), (settings.DISCO_BATCH,), generator=generator)
                 model.eval()
@@ -285,23 +326,23 @@ def train_network(
         train_auc = roc_auc_score(y_train, score_train, sample_weight=w_train)
         val_auc = roc_auc_score(y_val, score_val, sample_weight=w_val)
         history["epoch"].append(epoch)
-        history["train_loss"].append(evaluate_loss(model, x_train_t, y_train_t, w_train_t, device))
-        history["validation_loss"].append(evaluate_loss(model, x_val_t, y_val_t, w_val_t, device))
+        history["train_loss"].append(evaluate_loss(model, x_train_t, y_train_t, w_train_t, fixed_batches["train"], loss_name, params, window_bkg, device))
+        history["validation_loss"].append(evaluate_loss(model, x_val_t, y_val_t, w_val_t, fixed_batches["validation"], loss_name, params, window_bkg, device))
         history["train_auc"].append(float(train_auc))
         history["validation_auc"].append(float(val_auc))
         history["learning_rate"].append(float(optimizer.param_groups[0]["lr"]))
         with torch.no_grad():
-            history["disco"].append(float(distance_correlation(model.predict_proba(penalty_x[monitor].to(device)),
-                                                               penalty_mass[monitor].to(device), penalty_w[monitor].to(device))))
-        scheduler.step(val_auc)
+            history["disco"].append(float(distance_correlation(model.predict_proba(penalty_x[disco_pick].to(device)),
+                                                               penalty_mass[disco_pick].to(device), penalty_w[disco_pick].to(device))))
+        value = {"auc": val_auc, "loss": -history["validation_loss"][-1]}[params["monitor"]]
+        scheduler.step(value)
 
-        if val_auc > best_auc:
-            best_auc = val_auc
-            best_epoch = epoch
-            best_state = copy.deepcopy(model.state_dict())
-            epochs_without_improvement = 0
-        else:
-            epochs_without_improvement += 1
+        if epoch > pretrain:
+            if value > best[0]:
+                best = (value, epoch, copy.deepcopy(model.state_dict()))
+                epochs_without_improvement = 0
+            else:
+                epochs_without_improvement += 1
 
         if verbose_eval and (epoch == 1 or epoch % verbose_eval == 0):
             print(
@@ -314,12 +355,33 @@ def train_network(
             epoch_callback(epoch, score_val)
         if epochs_without_improvement >= early_stopping:
             if verbose_eval:
-                print(f"Early stopping at epoch {epoch}; best epoch {best_epoch} (validation AUC {best_auc:.5f})")
+                print(f"Early stopping at epoch {epoch}; best epoch {best[1]} (validation {params['monitor']} {abs(best[0]):.5f})")
             break
 
-    model.load_state_dict(best_state)
+    model.load_state_dict(best[2])
     model.eval()
-    return model, history, best_epoch
+    if params["loss"] != "bce":
+        with torch.no_grad():
+            z_val = torch.cat([model(x_val_t[index].to(device)) for index in fixed_batches["validation"]])
+            order = torch.cat(fixed_batches["validation"])
+            y_cal, w_cal = y_val_t[order].to(device), w_val_t[order].to(device)
+        calibration = torch.tensor([1.0, 0.0], device=device, requires_grad=True)
+        lbfgs = torch.optim.LBFGS([calibration], max_iter=200, line_search_fn="strong_wolfe")
+
+        def calibration_loss():
+            lbfgs.zero_grad()
+            value = batch_loss(calibration[0] * z_val + calibration[1], y_cal, w_cal, "bce", params, window_bkg)
+            value.backward()
+            return value
+
+        lbfgs.step(calibration_loss)
+        scale, shift = calibration.detach().tolist()
+        with torch.no_grad():
+            model.network[-1].weight.mul_(scale)
+            model.network[-1].bias.mul_(scale).add_(shift)
+        if verbose_eval:
+            print(f"Score calibration: logit x {scale:.4g} + {shift:.4g}")
+    return model, history, best[1]
 
 
 # =============================================================================
@@ -365,8 +427,14 @@ def main(case_name, fom, features=None, params_json=None, output_dir=None,
     configure_case(case_name, fom, features, output_dir, pt_range)
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     torch.set_num_threads(NTHREAD)
-    params, max_epochs, early_stopping, training_seed = (load_params(params_json) if params_json
-                                                         else (NN_PARAMS, MAX_EPOCHS, EARLY_STOPPING, RANDOM_STATE))
+    # The hyperparameters (with the loss and the monitored quantity): a scan summary or JSON dict; else the fixed training
+    # of the case (settings.FIXED_NN: no early stopping, the epoch of lowest validation loss); else the defaults.
+    if params_json:
+        params, max_epochs, early_stopping, training_seed = load_params(params_json)
+    elif CURRENT_CASE["fixed_training"]:
+        params, max_epochs, early_stopping, training_seed = settings.FIXED_NN, settings.FIXED_NN_EPOCHS, settings.FIXED_NN_EPOCHS, RANDOM_STATE
+    else:
+        params, max_epochs, early_stopping, training_seed = NN_PARAMS, MAX_EPOCHS, EARLY_STOPPING, RANDOM_STATE
 
     print("Training case:", CURRENT_CASE["name"])
     print("Model selection FOM:", CURRENT_FOM)
@@ -379,6 +447,9 @@ def main(case_name, fom, features=None, params_json=None, output_dir=None,
     print("Pre-cut of the skims:", data["pre_cut"])
     print("Signal / background candidates used:", data["stats"]["signal_used"]["entries"], "/", data["stats"]["background_used"])
     print("Background in the Punzi signal window before the classifier cut:", window_bkg)
+    if data["decorrelation"]:
+        np.savez(OUTPUT_DIR / settings.DECORRELATION_FILE, **data["decorrelation"])
+        print("Inputs mass-decorrelated; map saved to", OUTPUT_DIR / settings.DECORRELATION_FILE)
     candidates, dat = data["candidates"], data["data"]
     k_folds = settings.K_FOLDS
 
@@ -400,6 +471,7 @@ def main(case_name, fom, features=None, params_json=None, output_dir=None,
             max_epochs=max_epochs,
             early_stopping=early_stopping,
             feature_names=CURRENT_FEATURES,
+            window_bkg=window_bkg,
             verbose_eval=VERBOSE_EVAL,
             seed=training_seed + k,
         )
@@ -417,6 +489,7 @@ def main(case_name, fom, features=None, params_json=None, output_dir=None,
         histories.append(history)
         best_epochs.append(best_epoch)
     print("Saved models to", OUTPUT_DIR / OUTPUT_MODEL.format("<k>"))
+    save_model_card(model, params, CURRENT_FEATURES, best_epochs)
     splits = {role: {name: np.concatenate([part[name] for part in parts]) for name in parts[0] if name != "x"}
               for role, parts in roles.items()}
     sculpt = {name: np.concatenate([part[name] for part in sculpt]) for name in sculpt[0]}
@@ -432,10 +505,10 @@ def main(case_name, fom, features=None, params_json=None, output_dir=None,
     print(f"Selected FOM {CURRENT_FOM} on validation: {validation[CURRENT_FOM]:.6f}")
 
     tr, te = splits["train"], splits["test"]
-    save_training_history(histories, best_epochs)
+    save_training_history(histories, best_epochs, params["loss"])
     save_roc_plot(te["y"], te["score"], te["w"])
     save_feature_importance(importance, CURRENT_FEATURES)
-    save_score_distributions(tr["score"], tr["y"], tr["w"], te["score"], te["y"], te["w"], spectators)
+    save_score_distributions(tr["score"], tr["y"], tr["w"], te["score"], te["y"], te["w"], spectators, validation["punzi_threshold"])
     save_confusion_matrix_plot(te["y"], te["score"], validation["punzi_threshold"], te["w"])
     save_training_report(
         model=model,
@@ -461,11 +534,11 @@ def main(case_name, fom, features=None, params_json=None, output_dir=None,
         sample_stats=data["stats"],
     )
     ml_fom.write_scores(OUTPUT_DIR / OUTPUT_SCORES, splits, sculpt, spectators, {
-                            "method": "nn", "sample": CURRENT_CASE["name"], "pt_range": CURRENT_CASE["pt_range"], "fom": CURRENT_FOM,
+                            "method": params.get("architecture", "nn"), "sample": CURRENT_CASE["name"], "pt_range": CURRENT_CASE["pt_range"], "fom": CURRENT_FOM,
                             "features": CURRENT_FEATURES, "window_background": window_bkg,
                             "pre_cut": data["pre_cut"], "params": params, "random_state": RANDOM_STATE,
                             "training_seed": training_seed, "best_epochs": [int(e) for e in best_epochs],
-                            "k_folds": k_folds,
+                            "monitor": params["monitor"], "k_folds": k_folds, "decorrelation": CURRENT_CASE["decorrelation"],
                             "importance": dict(zip(CURRENT_FEATURES, (importance / importance.sum()).tolist())),
                             "importance_method": "permutation (validation AUC drop), mean of the fold models",
                         })
@@ -502,10 +575,34 @@ def permutation_importance(model, x_test, y_test, w_test, n_repeats=3):
 # Plot Helpers
 # =============================================================================
 
-def save_training_history(histories, best_epochs):
-    """AUC, BCE and dCor^2(score, Bmass) of the DATA per epoch of every fold model: training solid, validation
-    dashed, best epoch dotted."""
-    fig, (ax, ax_loss, ax_disco) = plt.subplots(3, 1, figsize=(7, 10), sharex=True)
+def save_model_card(model, params, feature_names, best_epochs):
+    """model_card.json and model_card.txt in OUTPUT_DIR (user, 2026-12-08: always a file of what the final model is, to
+    follow it from case to case; scripts/model_cards.py tabulates them): the method, the inputs, the hyperparameters, the
+    network layer by layer with its trainable parameters (for the networks of ML_qml their circuit,
+    qml_architectures.describe, with its Qiskit drawing in the .txt) and the epoch every fold model keeps."""
+    architecture = params.get("architecture", "mlp")
+    card = {"method": "nn" if architecture == "mlp" else architecture, "sample": CURRENT_CASE["name"], "features": list(feature_names),
+            "log_features": [f for f in feature_names if f in settings.LOG_FEATURES], "params": params,
+            "trainable_parameters": int(sum(p.numel() for p in model.parameters() if p.requires_grad)),
+            "network": str(model.network), "best_epochs": [int(e) for e in best_epochs]}
+    drawing = ""
+    if architecture != "mlp":
+        import qml_architectures   # here: Qiskit, only for these networks
+        card["circuit"], drawing = qml_architectures.describe(len(feature_names), params)
+    (OUTPUT_DIR / "model_card.json").write_text(json.dumps(card, indent=1, default=str))
+    lines = [f"{card['method']} of {card['sample']}", f"inputs: {', '.join(card['features'])} (log1p: {', '.join(card['log_features']) or 'none'})",
+             "hyperparameters: " + ", ".join(f"{k} {v}" for k, v in sorted(params.items())),
+             f"trainable parameters: {card['trainable_parameters']}; epoch kept per fold model: {card['best_epochs']}", "", card["network"]]
+    if drawing:
+        lines += ["", "circuit: " + ", ".join(f"{k} {v}" for k, v in card["circuit"].items()), "", drawing]
+    (OUTPUT_DIR / "model_card.txt").write_text("\n".join(lines) + "\n")
+
+
+def save_training_history(histories, best_epochs, loss):
+    """Per epoch of every fold model, training solid, validation dashed, best epoch dotted: the AUC (top, always on
+    HISTORY_RANGE, so that the histories of all candidates compare at a glance) and the training loss (bottom: the BCE of
+    the pretraining epochs, then the loss of the training; dCor^2 per epoch stays in training_report.root)."""
+    fig, (ax, ax_loss) = plt.subplots(2, 1, figsize=(7, 8), sharex=True)
     for k, (history, best_epoch) in enumerate(zip(histories, best_epochs)):
         epochs, color = np.asarray(history["epoch"]), f"C{k}"
         gap = history["train_auc"][best_epoch - 1] - history["validation_auc"][best_epoch - 1]
@@ -513,19 +610,15 @@ def save_training_history(histories, best_epochs):
         ax.plot(epochs, history["validation_auc"], lw=1.5, ls="--", color=color)
         ax_loss.plot(epochs, history["train_loss"], lw=1.5, color=color)
         ax_loss.plot(epochs, history["validation_loss"], lw=1.5, ls="--", color=color)
-        ax_disco.plot(epochs, history["disco"], lw=1.5, color=color)
-        for a in (ax, ax_loss, ax_disco):
-            a.axvline(best_epoch, color=color, ls=":", lw=1)
+        for axis in (ax, ax_loss):
+            axis.axvline(best_epoch, color=color, ls=":", lw=1)
     ax.set_ylabel("AUC (training solid, validation dashed)")
-    ax.set_title("Training History")
-    ax.grid(alpha=0.3)
-    ax.legend(fontsize=8)
-    ax_loss.set_ylabel("Weighted BCE")
-    ax_loss.grid(alpha=0.3)
-    ax_disco.set_yscale("log")
-    ax_disco.set_ylabel("dCor$^2$(score, Bmass), DATA")
-    ax_disco.set_xlabel("Epoch")
-    ax_disco.grid(alpha=0.3)
+    ax.set_ylim(*HISTORY_RANGE)
+    ax.legend(fontsize=8, loc="lower right")
+    ax_loss.set_xlabel("Epoch")
+    ax_loss.set_ylabel(f"{loss} loss (training solid, validation dashed)")
+    for axis in (ax, ax_loss):
+        axis.grid(alpha=0.3)
     fig.tight_layout()
     ml_plots.label_sample(fig, CURRENT_CASE["label"])
     fig.savefig(OUTPUT_DIR / "training_history.pdf")
@@ -579,9 +672,9 @@ def save_feature_importance(importance, feature_names):
 SPECTATOR_STYLES = (("gold", "--"), ("tab:purple", ":"), ("tab:green", "-."))
 
 
-def save_score_distributions(score_train, y_train, w_train, score_test, y_test, w_test, spectators):
+def save_score_distributions(score_train, y_train, w_train, score_test, y_test, w_test, spectators, threshold):
     """Normalized signal and background scores, train and test, with the prompt spectator MC samples of the
-    case (not the nonprompt ones), and the test-train difference."""
+    case (not the nonprompt ones), the working point (threshold, dashed) and the test-train difference."""
     bins = np.linspace(0.0, 1.0, 21)
     bin_centers = 0.5 * (bins[1:] + bins[:-1])
     fig, (ax, ax_diff) = plt.subplots(
@@ -609,6 +702,8 @@ def save_score_distributions(score_train, y_train, w_train, score_test, y_test, 
     for (key, part), (color, style) in zip(prompt.items(), SPECTATOR_STYLES):
         ax.hist(part["score"], bins=bins, weights=part["w"] / np.sum(part["w"]), histtype="step", lw=2, linestyle=style,
                 color=color, label=CURRENT_CASE["inputs"][key]["label"])
+    for axis in (ax, ax_diff):
+        axis.axvline(threshold, color="black", ls="--", lw=1, label=f"working point: score >= {threshold:.4f}" if axis is ax else None)
     ax_diff.axhline(0.0, color="gray", lw=1)
 
     ax.set_ylabel("Normalized entries")
@@ -768,7 +863,8 @@ def save_training_report(
         report["training_history"] = {
             "model": np.concatenate([np.full(len(h["epoch"]), k, dtype=np.int32) for k, h in enumerate(histories)]),
             **{name: np.concatenate([np.asarray(h[name], dtype=np.int32 if name == "epoch" else np.float64) for h in histories])
-               for name in ("epoch", "train_auc", "validation_auc", "train_loss", "validation_loss", "learning_rate", "disco")},
+               for name in ("epoch", "train_auc", "validation_auc", "train_loss", "validation_loss",
+                            "learning_rate", "disco")},
         }
         report["roc_curve"] = {
             "false_positive_rate": np.asarray(fpr, dtype=np.float64),

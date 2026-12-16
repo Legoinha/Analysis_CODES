@@ -56,7 +56,7 @@ from ml_samples import settings
 TREE = "ntmix"
 STUDY = SELECTION_DIR / "feature_study" / TREE
 OUTPUT = STUDY / "macro_metrics"
-METHODS = ("xgb", "nn")
+METHODS = settings.ML_METHODS[TREE]
 WORKERS = 6
 CASE_NAME = re.compile(r"^(PbPb\d+)_(.+)$")   # year, pre-cut
 SINGLE_YEAR = re.compile(r"^PbPb2\d$")        # the Run 3 years stacked: PbPb23, not the merged PbPb2325 nor PbPb18
@@ -96,7 +96,7 @@ def summarize(found):
                 wp, v = m["metrics"]["working_point"], m["metrics"]["validation"]
                 entry.update({"auc": v["auc"], "auc_error": v["errors"]["auc"], "punzi": wp["punzi"],
                               "punzi_threshold": wp["threshold"], "signal_eff": wp["signal_eff"],
-                              "background_eff": wp["background_eff"]})
+                              "background_eff": wp["background_eff"], "excess": wp["excess"], "excess_error": wp["excess_error"]})
     for (pre_cut, method), table in tables.items():
         folder = OUTPUT / pre_cut / method
         folder.mkdir(parents=True, exist_ok=True)
@@ -104,22 +104,22 @@ def summarize(found):
         (folder / "summary.json").write_text(json.dumps(table, indent=1))
         years = sorted({year for entry in table.values() for year in entry}, key=lambda y: (len(y), y))
         width = max(len(name) for name in table) + 2
-        lines = [f"{TREE} {pre_cut}, {method}: validation AUC, best Punzi FOM (x 1e3) and the inclusive signal efficiency "
-                 "at it, per year (* refit overtrained, - not measured yet)",
-                 " " * width + "".join(f"| {year:<25}" for year in years),
-                 " " * width + "| AUC     Punzi  sig.eff.  " * len(years)]
+        lines = [f"{TREE} {pre_cut}, {method}: validation AUC, best Punzi FOM (x 1e3), the inclusive signal efficiency "
+                 "at it and the DATA excess in the Punzi window there (window - B), per year (* refit overtrained, - not measured yet)",
+                 " " * width + "".join(f"| {year:<38}" for year in years),
+                 " " * width + "| AUC     Punzi  sig.eff.  excess       " * len(years)]
         for name, entry in table.items():
             cells = []
             for year in years:
                 e = entry.get(year, {"status": "-"})
-                cells.append(f"| {e['auc']:.4f}  {1e3 * e['punzi']:.3f}  {e['signal_eff']:.3f}{'*' if e['status'] != 'ok' else ' '}    "
-                             if "auc" in e else f"| {e['status']:<25}")
+                cells.append(f"| {e['auc']:.4f}  {1e3 * e['punzi']:.3f}  {e['signal_eff']:.3f}{'*' if e['status'] != 'ok' else ' '} "
+                             f"{e['excess']:>5.0f} +- {e['excess_error']:<4.0f} " if "auc" in e else f"| {e['status']:<38}")
             lines.append(f"{name:<{width}}" + "".join(cells))
         (folder / "summary.txt").write_text("\n".join(lines) + "\n")
 
         # summary.pdf, as the studies' summary.pdf: one row per candidate, one color per year.
         measured = {name: entry for name, entry in table.items() if any("auc" in e for e in entry.values())}
-        fig, axes = plt.subplots(1, 3, figsize=(15, 3 + 0.35 * len(measured)), sharey=True)
+        fig, axes = plt.subplots(1, 4, figsize=(20, 3 + 0.35 * len(measured)), sharey=True)
         for i, year in enumerate(years):
             offset = 0.15 * (i - (len(years) - 1) / 2)
             for k, entry in enumerate(measured.values()):
@@ -129,7 +129,10 @@ def summarize(found):
                     axes[0].errorbar(e["auc"], k + offset, xerr=e["auc_error"], **style)
                     axes[1].errorbar(e["punzi"], k + offset, **style)
                     axes[2].errorbar(e["signal_eff"], k + offset, **style)
-        for ax, xlabel in zip(axes, ("validation AUC", "best Punzi FOM", "inclusive signal eff. at the best Punzi FOM")):
+                    axes[3].errorbar(e["excess"], k + offset, xerr=e["excess_error"], **style)
+        axes[3].axvline(0.0, color="grey", lw=0.8)
+        for ax, xlabel in zip(axes, ("validation AUC", "best Punzi FOM", "inclusive signal eff. at the best Punzi FOM",
+                                     "DATA excess in the Punzi window (window - B)")):
             ax.set_xlabel(xlabel)
             ax.grid(axis="x", alpha=0.3)
             for k in range(len(measured) - 1):
@@ -171,7 +174,7 @@ def year_results(case_name, path, metrics):
     samples = {"all": ml_fom.full_sample(scores),
                **{name: tuple(scores[name][k] for k in ("y", "score", "w", "bmass")) for name in ("validation", "train")}}
     grid = ml_fom.punzi_curve(*samples["all"], m["window_background"], c)[2]
-    punzi = {name: ml_fom.punzi_curve(*arrays, m["window_background"], c, grid)[3] for name, arrays in samples.items()}
+    punzi = {name: ml_fom.punzi_curve(*arrays, m["window_background"], c, grid, sidebands=name == "all")[3] for name, arrays in samples.items()}
     bmass, score = scores["sculpt"]["bmass"], scores["sculpt"]["score"]
     passed = score >= m["working_point"]["threshold"]
     mass_edges = np.arange(c["data_range"][0], c["data_range"][1] + 1e-9, 0.010)
