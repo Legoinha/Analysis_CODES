@@ -236,8 +236,8 @@ RooDataSet* ReadSample(const TString& file, const TString& treeName, const TStri
 	gROOT->cd();
 	TTree* selected = tree->CopyTree(fullCut);
 	if (isMC) AddMCWeightBranch(selected, mcWeight, treeName, system);
-	RooDataSet* ds = isMC ? new RooDataSet(name, name, selected, vars, "", "mcWeight")
-	                      : new RooDataSet(name, name, selected, vars);
+	RooDataSet* ds = isMC ? new RooDataSet(name, name, vars, RooFit::Import(*selected), RooFit::WeightVar("mcWeight"))
+	                      : new RooDataSet(name, name, vars, RooFit::Import(*selected));
 	input->Close();
 	cout << "  " << ds->numEntries() << " candidates (sum of weights " << ds->sumEntries() << ")" << endl;
 	return ds;

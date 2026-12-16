@@ -1,7 +1,7 @@
 # Acc x Eff in centrality / multiplicity bins
 
 The chain of `effER/` (`../README_eff_chain.md`) with the maps of each bin of an event variable **VAR**, **CentBin**
-(PbPb) or **nChargedTracks**, to probe the dependence of Acc x Eff on centrality or multiplicity: every bin gets its own
+(PbPb) or **nChargedTracks** (ppRef, PbPb23/24: the efficiency-corrected multiplicity), to probe the dependence of Acc x Eff on centrality or multiplicity: every bin gets its own
 maps (`../accXeff_MAPS_binned.C`), then the main-chain macros read them with `MAPS = "binned"` (or `"integrated"`):
 `../accXeff_READ.C`, `../accXeff_COMPARISONS.C` and `../Closure_methods.C` are the only copies, with the same methods
 (sPlot, mWindow, sideband). This folder holds the driver, its logs and the outputs (`output/<TREE>/<YEAR>/`).
@@ -9,6 +9,7 @@ maps (`../accXeff_MAPS_binned.C`), then the main-chain macros read them with `MA
 ~~~bash
 bash run_centMultBinned.sh <TREE> <YEAR> <VAR>
 bash run_centMultBinned.sh ntKp PbPb23 CentBin
+bash run_centMultBinned.sh ntKp PbPb23 nChargedTracks
 bash run_centMultBinned.sh ntmix_X3872 ppRef nChargedTracks
 ~~~
 

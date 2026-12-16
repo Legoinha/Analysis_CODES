@@ -66,7 +66,7 @@ case "$TREE" in
     PARTICLE="X3872"
     WEIGHT_TREE="ntmix"
     MASS_AXIS_TITLE="m_{J/#psi #pi^{-} #pi^{+}} [GeV/c^{2}]"
-    PBPB_BINNED_VARS=(Bpt); PPREF_BINNED_VARS=(Bpt nChargedTracks)
+    PBPB_BINNED_VARS=(Bpt); PBPB_MULT_VARS=(); PPREF_BINNED_VARS=(Bpt nChargedTracks)
     ;;
   ntmix_psi2s|ntmix_PSI2S)
     TREE="ntmix_PSI2S"
@@ -74,33 +74,35 @@ case "$TREE" in
     PARTICLE="PSI2S"
     WEIGHT_TREE="ntmix"
     MASS_AXIS_TITLE="m_{J/#psi #pi^{-} #pi^{+}} [GeV/c^{2}]"
-    PBPB_BINNED_VARS=(Bpt); PPREF_BINNED_VARS=(Bpt nChargedTracks)
+    PBPB_BINNED_VARS=(Bpt); PBPB_MULT_VARS=(); PPREF_BINNED_VARS=(Bpt nChargedTracks)
     ;;
   ntphi)
     DATA_TREE="ntphi"
     PARTICLE="Bs"
     WEIGHT_TREE="ntphi"
     MASS_AXIS_TITLE="m_{J/#psi K^{+} K^{-}} [GeV/c^{2}]"
-    PBPB_BINNED_VARS=(Bpt CentBin); PPREF_BINNED_VARS=(Bpt)
+    PBPB_BINNED_VARS=(Bpt CentBin); PBPB_MULT_VARS=(nChargedTracks); PPREF_BINNED_VARS=(Bpt)
     ;;
   ntKp)
     DATA_TREE="ntKp"
     PARTICLE="Bp"
     WEIGHT_TREE="ntKp"
     MASS_AXIS_TITLE="m_{J/#psi K^{+}} [GeV/c^{2}]"
-    PBPB_BINNED_VARS=(Bpt CentBin); PPREF_BINNED_VARS=(Bpt)
+    PBPB_BINNED_VARS=(Bpt CentBin); PBPB_MULT_VARS=(nChargedTracks); PPREF_BINNED_VARS=(Bpt)
     ;;
   ntKstar)
     DATA_TREE="ntKstar"
     PARTICLE="B0"
     WEIGHT_TREE="ntKstar"
     MASS_AXIS_TITLE="m_{J/#psi #pi^{+} K^{-}} [GeV/c^{2}]"
-    PBPB_BINNED_VARS=(Bpt CentBin); PPREF_BINNED_VARS=(Bpt)
+    PBPB_BINNED_VARS=(Bpt CentBin); PBPB_MULT_VARS=(nChargedTracks); PPREF_BINNED_VARS=(Bpt)
     ;;
 esac
-# the binned fits validated bin by bin after a nominal run
+# the binned fits validated bin by bin after a nominal run; the multiplicity fit (efficiency-corrected nChargedTracks)
+# exists in PbPb23 and PbPb24 only (fitER/combinedANA/doCombinedRoofit.sh)
 case "$SYSTEM" in
-  PbPb23|PbPb24|PbPb25|PbPb26) BINNED_VARS=("${PBPB_BINNED_VARS[@]}") ;;
+  PbPb23|PbPb24) BINNED_VARS=("${PBPB_BINNED_VARS[@]}" "${PBPB_MULT_VARS[@]}") ;;
+  PbPb25|PbPb26) BINNED_VARS=("${PBPB_BINNED_VARS[@]}") ;;
   ppRef) BINNED_VARS=("${PPREF_BINNED_VARS[@]}") ;;
   *) BINNED_VARS=() ;;
 esac

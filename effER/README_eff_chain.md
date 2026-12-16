@@ -38,7 +38,7 @@ every tree the flat MC the scored MC of the fit was made from (`selectionER/ML_s
 - B mesons: `Bmesons/<YEAR>/flat_<TREE>_<YEAR>_MC.root`. For now there is one PbPb MC, the PbPb23 one, for every PbPb
   year; when a year gets its own MC, its entry points to it.
 - X(3872), psi(2S): `X3872/merged_tmp/flat_ntmix_PbPb23_MC_<P>_merged.root` (PbPb23), the private
-  `X3872/<PbPb24|PbPb25|ppRef24>/flat_ntmix_<YEAR>_MC_<P>_private.root` (PbPb26: the PbPb25 one).
+  `X3872/<PbPb24|PbPb25|PbPb26|ppRef24>/flat_ntmix_<YEAR>_MC_<P>_private.root`.
 
 The B-meson scored MC of every PbPb year is that same PbPb23 MC scored by the model of the year
 (`Bu|Bs|Bd/v1_fid1/<B>_pbYY_.../MC_with_score.root`), so the maps of the years differ only by the score of the year.

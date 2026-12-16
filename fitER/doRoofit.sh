@@ -10,7 +10,7 @@ set -euo pipefail
 #                                            FIT:    inclusive       nominalFitModel_<TREE>_<SYSTEM>.root (validation)
 #                                                    Bpt             fitResults_/mcFitResults_<TREE>_Bpt_<SYSTEM>.root
 #                                                                    (Acc x Eff)
-#                                                    nChargedTracks  multiplicity-binned fit (ppRef)
+#                                                    nChargedTracks  multiplicity-binned fit (ppRef, PbPb23/24)
 #                                                    CentBin         centrality-binned fit (PbPb)
 # roofitB.C runs interpreted (no shared library): different trees and systems run in parallel; the fits of one tree in
 # one system run one after the other (the inclusive and Bpt fits share the graph names of VAR = Bpt).

@@ -57,7 +57,7 @@ The driver settings: `YEARS` per tree and `SYST` (top of `doCombinedRoofit.sh`);
 mesons 7.5-50 GeV, pT bins 7.5-12.5-17.5-22.5-50; ntmix PbPb 15-50 GeV, 15-25-50; ntmix ppRef 7.5-50 GeV, 7.5-10-15-25-50;
 centrality 0-10-20-30-40-50 %, multiplicity) and the MC weight (`mc_weight`: PbPb `pThatXncoll`) in `../fit_inputs.sh`.
 
-`FIT` is one fit: `inclusive` (for validation), `Bpt` or `CentBin` (binned, with `SYST`). They write
+`FIT` is one fit: `inclusive` (for validation), `Bpt`, `CentBin` or `nChargedTracks` (binned, with `SYST`). They write
 different files, so the fits of every tree run in parallel, one tmux window each:
 
 ```bash
@@ -65,6 +65,7 @@ cd fitER/combinedANA
 tmux new-session -d -s fit_Bmesons -n ntKp_inclusive "bash doCombinedRoofit.sh ntKp inclusive > ../logs/combined_PbPb23242526_ntKp_inclusive.log 2>&1"
 tmux new-window -t fit_Bmesons -n ntKp_Bpt "bash doCombinedRoofit.sh ntKp Bpt > ../logs/combined_PbPb23242526_ntKp_Bpt.log 2>&1"
 tmux new-window -t fit_Bmesons -n ntKp_CentBin "bash doCombinedRoofit.sh ntKp CentBin > ../logs/combined_PbPb23242526_ntKp_CentBin.log 2>&1"
+tmux new-window -t fit_Bmesons -n ntKp_mult "bash doCombinedRoofit.sh ntKp nChargedTracks > ../logs/combined_PbPb2324_ntKp_nChargedTracks.log 2>&1"
 bash doCombinedRoofit.sh ntmix_X3872 inclusive
 bash doCombinedRoofit.sh ntmix_X3872 Bpt
 ```
@@ -90,13 +91,17 @@ variations (Systematics) to the binned fit. `MCWEIGHT` is the MC weight, `pThatr
 weight (`pThatXncoll`, `pThatXmult`) read from the weights file of the tree and year,
 `flatER/weights/<TREE>_<YEAR>_eventWeights.root` (`flatER/EventWeights.C`, `flatER/EventWeight.h`); it is recorded
 (`mcWeight`) and read from there by validation and Acc x Eff. `doCombinedRoofit.sh` uses `pThatXncoll` in every PbPb fit
-(inclusive, pT, centrality).
+(inclusive, pT, centrality, multiplicity).
 With a single year in `YEARS` the combined fit is a single-year fit
 with the products below, which tests the chain before the other years exist.
 
-`VAR` is any branch of the fit datasets: `Bpt` (pT-binned, `FIT=Bpt`) or `CentBin` (centrality-binned, B mesons,
-`FIT=CentBin`: bins `CENT_BINS` in %, in the pT range of the inclusive fit, part of the selection). The products carry the variable in their names
-(`fitResults_<TREE>_CentBin_<YEAR>.root`, plots in `results/<YEAR>/<TREE>/CentBin/`), next to the pT ones.
+`VAR` is any branch of the fit datasets: `Bpt` (pT-binned, `FIT=Bpt`), `CentBin` (centrality-binned, B mesons,
+`FIT=CentBin`: bins `CENT_BINS` in %, in the pT range of the inclusive fit, part of the selection) or `nChargedTracks`
+(multiplicity-binned, B mesons, `FIT=nChargedTracks`: bins `MULT_BINS` of PbPb, 1000-2000-3000-4000-5000-6000, in the pT
+range of the inclusive fit; the efficiency-corrected multiplicity, so PbPb23 and PbPb24 only, combined in
+`ROOTfiles/PbPb23_PbPb24/`: PbPb25/26 have no tracking-efficiency table, nChargedTracks == nChargedTracks_UNCORR there).
+The products carry the variable in their names (`fitResults_<TREE>_CentBin_<YEAR>.root`, plots in
+`results/<YEAR>/<TREE>/CentBin/`), next to the pT ones.
 
 ## The fit of one bin
 

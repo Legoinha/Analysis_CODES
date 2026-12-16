@@ -25,10 +25,10 @@
 #include "TTree.h"
 
 // The cases and their mass windows, pT bins and Punzi settings, written from ML_selection/settings.py.
-#include "ML_selection/methods/ML_tmva/ml_settings.h"
+#include "ML_selection/methods/ML_common/ml_settings.h"
 #include "../fitER/aux/uti.h"   // FitParticleLabel: the particle label of the fits
 
-// Punzi optimization of the classifier threshold of one case ("<tree>/<year>": ntmix/PbPb23_pt10y24_q20,
+// Punzi optimization of the classifier threshold of one case ("<tree>/<year>": ntmix/PbPb2326_10pt_y24_5chi2P_Q015,
 // ntKp/PbPb23, ...) on the scored samples given by path, wherever they are (the framework's scored_samples/ or
 // scored outside it): the DATA, the signal MC, and their pre-cut (the selection before the classifier).
 // The trees, Punzi window and sidebands and pT bins are those of the case in ML_selection/settings.py (ml_settings.h); the
@@ -38,13 +38,13 @@
 // (FOM + sigma >= FOM_max - sigma_max; sigma: the weighted binomial uncertainty of the MC efficiency and the Poisson one of
 // the sideband count): the loosest cut statistically compatible with the best one. Its selection is the one of the record.
 //
-// Outputs go to optimalCUT/<tree>/<year>/<tag>/ (tag: the classifier, e.g. nn_auc, xgb_external):
+// Outputs go to optimalCUT/<tree>/<year>/<tag>/ (tag: the classifier, e.g. xgb_bce, cwola_nn_bce, xgb_external):
 //   punzi_scan_<bin>.pdf   FOM versus 1 - threshold (log axis, every scanned threshold) with its uncertainty, the band of
 //                          the maximum and the working point
 //   punzi_summary.tex      table of the optimal thresholds
 //   punzi_summary.root     metadata/ (the input files, trees, pre-cut, score, weight, window, sidebands and grid)
 //                          and the punziResults tree, one entry per bin with its full selection: the
-//                          record the downstream code (fitER/combinedANA/doCombinedRoofit.sh) reads
+//                          record the fits read (fitER/fit_inputs.sh, read_record)
 //
 // to run, from selectionER/:
 //   root -l -b -q 'optimalCUT_X_punzi.C("ntKp/PbPb23", "<DATA file>", "<MC file>", "<pre-cut>", "xgb_external")'

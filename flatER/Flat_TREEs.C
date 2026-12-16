@@ -23,7 +23,7 @@ void Flat_TREEs( TString FILEIN="", TString NUN="", TString TREENAME="ntmix", TS
 
     std::cout << "Flattening tree: " << TREENAME << " , System: " << SYSTEM << " , kind: " << KIND << std::endl;
     bool isPP     = (SYSTEM == "ppRef") ;
-    bool isPbPb   = (SYSTEM == "PbPb23" || SYSTEM == "PbPb24" || SYSTEM == "PbPb25");
+    bool isPbPb   = (SYSTEM == "PbPb23" || SYSTEM == "PbPb24" || SYSTEM == "PbPb25" || SYSTEM == "PbPb26");
 
     // --------------------------------------------------
     // Input files: one ROOT file (or wildcard) per line of FILEIN; lines starting with # are skipped
@@ -58,12 +58,20 @@ void Flat_TREEs( TString FILEIN="", TString NUN="", TString TREENAME="ntmix", TS
     std::vector<Int_t> campaignPthat;           // per input file
     bool genPtCut = false;                      // some campaign has gen_pt_min > 0
     // 1 / sum of L_j over the campaigns that can produce generator pThat p and signal generator pT genPt
-    // (the campaigns of the lowest threshold always count, for p at or below it)
+    // (the campaigns of the lowest threshold always count, for p at or below it).
+    // If no campaign covers genPt (only possible when ALL campaigns have gen_pt_min > 0, e.g. PbPb26): the event
+    // passed the generator filter of its own campaign, so its signal does pass the cut even though Bfinder did not
+    // flag it (GisSignal != 7, ~0.002-0.04% of the psi(2S) events) -> count every campaign of pThat p (was 1/0 = inf).
     auto pThatWeight = [&campaigns](double p, double genPt) {
-        double luminosity = 0.;
-        for (const auto &campaign : campaigns)
-            if ((p > campaign.pthat || campaign.pthat == campaigns.front().pthat) && genPt >= campaign.genPtMin)
-                luminosity += campaign.luminosity;
+        auto luminosityFor = [&](double g) {
+            double luminosity = 0.;
+            for (const auto &campaign : campaigns)
+                if ((p > campaign.pthat || campaign.pthat == campaigns.front().pthat) && g >= campaign.genPtMin)
+                    luminosity += campaign.luminosity;
+            return luminosity;
+        };
+        double luminosity = luminosityFor(genPt);
+        if (luminosity <= 0.) luminosity = luminosityFor(1e30);
         return 1. / luminosity;
     };
     if (isMC) {
@@ -89,6 +97,13 @@ void Flat_TREEs( TString FILEIN="", TString NUN="", TString TREENAME="ntmix", TS
         std::sort(campaigns.begin(), campaigns.end(), [](const Campaign &a, const Campaign &b) { return a.pthat < b.pthat; });
 
         tgen->GetEntries();   // opens every file and fills the per-file entry offsets
+        // ROOT >= 6.40 no longer fills the offsets here (all kMaxEntries -> nGen 0): refuse to write wrong weights
+        for (Int_t i = 0; i <= tgen->GetNtrees(); ++i)
+            if (tgen->GetTreeOffset()[i] == TTree::kMaxEntries) {
+                std::cerr << "ERROR: ntGen per-file entry offsets not filled (ROOT " << gROOT->GetVersion()
+                          << "); run with ROOT 6.30 (cmssw-el8 + CMSSW_14_1_8 cmsenv)" << std::endl;
+                gSystem->Exit(1);
+            }
         for (Int_t i = 0; i < tgen->GetNtrees(); ++i) {
             const TString path = tgen->GetListOfFiles()->At(i)->GetTitle();
             // longest matching pattern: X3872ToJpsiRho_prompt_pthat5_enlarged_ before X3872ToJpsiRho_prompt_pthat5_

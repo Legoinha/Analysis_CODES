@@ -4,11 +4,10 @@
 // root -l -b -q 'flatER/ComparePbPbDataYears.C()'
 //
 // Run 3 PbPb data years. Unlike the MC comparison, data are not multiplied by pThatreweight. Only the
-// X(3872) sideband candidates are used (20-100 MeV from the peak on both sides, hardcoded copy of the
-// training_sidebands of selectionER/ML_selection/settings.py). Each distribution is normalized to unit
-// area after applying the sidebands and the common selection (default: the pt10y24 region and pre-cut
-// of settings.py); the legend gives the mean and standard deviation of each distribution inside the
-// plotted range. A second PDF adds the 2018 legacy DATA, in the 2018 phase space.
+// X(3872) sideband candidates are used (20-100 MeV from the peak on both sides). Each distribution is
+// normalized to unit area after applying the sidebands and the common selection (default: pT 10-50 GeV,
+// |y| < 2.4, Q < 0.15, Btrk2dR < 0.3); the legend gives the mean and standard deviation of each distribution
+// inside the plotted range. A second PDF adds the 2018 legacy DATA, in the 2018 phase space.
 void ComparePbPbDataYears(TString cut = "Bpt > 10 && Bpt < 50 && abs(By) < 2.4 && BQvalue < 0.15 && Btrk2dR < 0.3")
 {
     // X(3872) sidebands: 20 < |Bmass - m_X| < 100 MeV, m_X = 3.87164 GeV.

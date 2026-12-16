@@ -20,7 +20,6 @@
 #include "RooPlot.h"
 #include "RooFitResult.h"
 #include "RooMinimizer.h"
-#include "RooChi2Var.h"
 #include "RooHist.h"
 #include "RooProdPdf.h"
 #include "RooAddition.h"
@@ -420,7 +419,7 @@ inline void FitColumns(RooPlot* frame, TPad* pad, RooAbsPdf* model, const char* 
 // Integrated luminosity of each system, pb^-1 for ppRef and nb^-1 for PbPb: the CMS header and the luminosity label of the fits
 inline const std::map<TString, double> LUMI = {
 	{"ppRef", 455.7}, {"PbPb23", 1.72}, {"PbPb24", 1.67}, {"PbPb25", 2.31}, {"PbPb26", 2.55},
-	{"PbPb2325", 5.70}, {"PbPb2326", 8.25}};
+	{"PbPb2324", 3.39}, {"PbPb2325", 5.70}, {"PbPb2326", 8.25}, {"PbPb1826", 9.95}};
 
 inline void DrawCmsHeader(
 	TPad* pad,
@@ -431,12 +430,14 @@ inline void DrawCmsHeader(
 {
 	if (!pad) return;
 	static const std::map<TString, TString> collision = {
-		{"ppRef", "pp #sqrt{s}"}, {"PbPb23", "PbPb23' #sqrt{s_{NN}}"},
-		{"PbPb24", "PbPb24' #sqrt{s_{NN}}"}, {"PbPb25", "PbPb25' #sqrt{s_{NN}}"}, {"PbPb26", "PbPb26' #sqrt{s_{NN}}"},
-		{"PbPb2325", "PbPb23-25' #sqrt{s_{NN}}"}, {"PbPb2326", "run 3 PbPb #sqrt{s_{NN}}"}};
+		{"ppRef", "pp #sqrt{s}=5.36 TeV"}, {"PbPb23", "PbPb23' #sqrt{s_{NN}}=5.36 TeV"},
+		{"PbPb24", "PbPb24' #sqrt{s_{NN}}=5.36 TeV"}, {"PbPb25", "PbPb25' #sqrt{s_{NN}}=5.36 TeV"},
+		{"PbPb26", "PbPb26' #sqrt{s_{NN}}=5.36 TeV"}, {"PbPb2324", "PbPb23-24' #sqrt{s_{NN}}=5.36 TeV"},
+		{"PbPb2325", "PbPb23-25' #sqrt{s_{NN}}=5.36 TeV"}, {"PbPb2326", "run 3 PbPb #sqrt{s_{NN}}=5.36 TeV"},
+		{"PbPb1826", "PbPb18'-26'"}};
 	TString rightText = "";
 	COLsystem.ReplaceAll("_nonPrompt", "");  // the B-enriched fits and validations of a system: its header
-	if (collision.count(COLsystem)) rightText = Form("%s=5.36 TeV, (L=%g %s)", collision.at(COLsystem).Data(), LUMI.at(COLsystem),
+	if (collision.count(COLsystem)) rightText = Form("%s, (L=%g %s)", collision.at(COLsystem).Data(), LUMI.at(COLsystem),
 	                                                 COLsystem == "ppRef" ? "pb^{-1}" : "nb^{-1}");
 
 	pad->cd();

@@ -65,11 +65,9 @@ inline AccEffSetup GetAccEffSetup(const TString& tree, const TString& system)
     const double trackPtMin = std::map<TString, double>{{"ppRef", 0.5}, {"PbPb23", 0.9}, {"PbPb24", 0.9},
                                                         {"PbPb25", 0.9}, {"PbPb26", 0.9}}.at(system);
     // The map binning of each case, with the pT bins of its Punzi scan (selectionER/ML_selection/settings.py, pt_bins: where
-    // the working point changes) on edges:
-    //   ntmix ppRef (pt7p5y24: 7.5, 10, 15, 25, 50), ntmix PbPb (pt10y24_q20: 10, 15, 25, 50; |y| < 2.4), B mesons in every
-    //   system (7.5, 12.5, 17.5, 22.5, 50; one 7.5-12.5 GeV bin, then 2.5 GeV bins, 2026-11-18).
-    // The binned maps (centMultBinned/): ntmix ppRef 2.5 GeV bins over 10-25 GeV (2 GeV bins left empty cells in the
-    // low-multiplicity psi(2S) map, 2026-11-21; finer again with the larger MC), the |y| bins of ntmix merged from the
+    // the working point changes) on edges: ntmix ppRef and PbPb2326 (10, 15, 20, 50; |y| < 2.4), PbPb1826 (15, 20, 50),
+    // B mesons in every system (7.5, 12.5, 17.5, 22.5, 50; one 7.5-12.5 GeV bin, then 2.5 GeV bins).
+    // The binned maps (centMultBinned/): ntmix ppRef 2.5 GeV bins over 10-25 GeV, the |y| bins of ntmix merged from the
     // forward end, where the MC is thinnest; ntmix PbPb and B mesons about 2x the main bins.
     const AccEffMap map = std::map<TString, AccEffMap>{
         {"ntmix_pp", {2.4,
@@ -88,9 +86,8 @@ inline AccEffSetup GetAccEffSetup(const TString& tree, const TString& system)
                {7.5, 12.5, 17.5, 22.5, 27.5, 32.5, 37.5, 42.5, 47.5, 50},
                {0.0, 0.6, 1.2, 1.8, 2.4}}},
     }.at(tree.BeginsWith("ntmix") ? (system == "ppRef" ? "ntmix_pp" : "ntmix_PbPb") : "B");
-    // The flat MC of each year (selectionER/ML_selection/settings.py, CASES files): the B mesons one PbPb MC for now
-    // (PbPb23, the one of every PbPb year); X(3872) and psi(2S) the PbPb23 merged one, the private ones of PbPb24, PbPb25
-    // (also the one of PbPb26) and ppRef.
+    // The flat MC of each year: the B mesons one PbPb MC (PbPb23, the one of every PbPb year); X(3872) and psi(2S) the
+    // PbPb23 merged one and the private ones of PbPb24, PbPb25, PbPb26 and ppRef.
     const TString shared = "/eos/user/h/hmarques/RUN3_Data_MC_sharing";
     const TString b = shared + "/Bmesons", x = shared + "/X3872", particle = tree(6, tree.Length());
     const TString generatorMC = tree.BeginsWith("ntmix") ? std::map<TString, TString>{
@@ -98,7 +95,7 @@ inline AccEffSetup GetAccEffSetup(const TString& tree, const TString& system)
         {"PbPb23", x + "/merged_tmp/flat_ntmix_PbPb23_MC_" + particle + "_merged.root"},
         {"PbPb24", x + "/PbPb24/flat_ntmix_PbPb24_MC_" + particle + "_private.root"},
         {"PbPb25", x + "/PbPb25/flat_ntmix_PbPb25_MC_" + particle + "_private.root"},
-        {"PbPb26", x + "/PbPb25/flat_ntmix_PbPb25_MC_" + particle + "_private.root"},
+        {"PbPb26", x + "/PbPb26/flat_ntmix_PbPb26_MC_" + particle + "_private.root"},
     }.at(system) : std::map<TString, TString>{
         {"ppRef", b + "/ppRef/flat_" + tree + "_ppRef_MC.root"},
         {"PbPb23", b + "/PbPb23/flat_" + tree + "_PbPb23_MC.root"},

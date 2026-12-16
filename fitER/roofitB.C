@@ -867,7 +867,7 @@ void read_samples(RooWorkspace& w, vector<TString> label, TString fName, TString
 		arg_list.add(*(w.var("Bgen")));
 	}
 	RooDataSet* data_s = sample == "mc"
-		? new RooDataSet(sample, sample, t1, arg_list, "", "mcWeight")
-		: new RooDataSet(sample, sample, t1, arg_list);
+		? new RooDataSet(sample, sample, arg_list, RooFit::Import(*t1), RooFit::WeightVar("mcWeight"))
+		: new RooDataSet(sample, sample, arg_list, RooFit::Import(*t1));
 	w.import(*data_s);
 }

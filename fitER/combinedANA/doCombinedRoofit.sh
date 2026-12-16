@@ -10,7 +10,10 @@ set -euo pipefail
 #                                                  CentBin    centrality-binned fit: fitResults_/mcFitResults_
 #                                                             <TREE>_CentBin_<YEAR>.root, in the pT range of the inclusive
 #                                                             fit (part of the selection)
-# The three fits write different files: run them in parallel, one tmux window each.
+#                                                  nChargedTracks  multiplicity-binned fit, the same in the efficiency-
+#                                                             corrected multiplicity: PbPb23 and PbPb24 only (the years
+#                                                             with a tracking-efficiency table)
+# The fits write different files: run them in parallel, one tmux window each.
 #
 # Inputs of every year, as in every fit (../fit_inputs.sh, read_record): from the Punzi record of the tree in the year,
 # its scored DATA and MC files, wherever they are, and its selection (the pre-cut and pT range of the inclusive bin, with
@@ -21,13 +24,15 @@ set -euo pipefail
 # fitER/ROOTfiles/<YEAR>/ (replacing the ones there), which validation, Acc x Eff and resultER read.
 
 TREE="${1:?Missing tree: ntmix_X3872 ntmix_PSI2S ntKp ntphi ntKstar}"
-FIT="${2:?Missing fit: inclusive Bpt CentBin}"
+FIT="${2:?Missing fit: inclusive Bpt CentBin nChargedTracks}"
 
 SYST=1                # model variations of the binned fits: systematicFILES/ (resultER)
 case "$TREE" in
   ntmix_X3872|ntmix_PSI2S) YEARS=(PbPb23 PbPb24 PbPb25) ;;
   ntKp|ntphi|ntKstar)      YEARS=(PbPb23 PbPb24 PbPb25 PbPb26) ;;
 esac
+# nChargedTracks is efficiency corrected in PbPb23/24 only (PbPb25/26: nChargedTracks == nChargedTracks_UNCORR)
+[[ "$FIT" == "nChargedTracks" ]] && YEARS=(PbPb23 PbPb24)
 
 cd "$(dirname "${BASH_SOURCE[0]}")"
 source ../fit_inputs.sh
@@ -58,6 +63,7 @@ case "$FIT" in
   inclusive) FULL=1; VAR="Bpt"; BINS=${FULL_BINS}; SYST=0 ;;
   Bpt)       FULL=0; VAR="Bpt"; BINS=${PT_BINS} ;;
   CentBin)   FULL=0; VAR="CentBin"; BINS=${CENT_BINS} ;;
+  nChargedTracks) FULL=0; VAR="nChargedTracks"; BINS=${MULT_BINS} ;;
 esac
 
 root -l -b -q -e "gSystem->SetBuildDir(\"${BUILD_DIR}\", true)" "roofitCombined.C+(\"${TREE}\", \

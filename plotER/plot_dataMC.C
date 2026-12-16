@@ -10,17 +10,20 @@
 #include <iostream>
 #include <TStyle.h>
 #include <TSystem.h>
+#include <TROOT.h>
 #include "aux/parameters.h"
 #include "aux/masses.h"
+#include "../flatER/EventWeight.h"
 
 
 
 //// TO RUN
 
 // root -l -b -q 'plot_dataMC.C("ntmix_X3872","ppRef")'
-// root -l -b -q 'plot_dataMC.C("ntmix_X3872","ppRef","pThatXmult")'   // MC weight: pThatreweight (default), pThatXcent, pThatXmult
+// root -l -b -q 'plot_dataMC.C("ntmix_X3872","ppRef","pThatXmult")'   // MC weight (flatER/EventWeight.h): default as the fits, PbPb pThatXncoll, ppRef pThatreweight
 // Plots go to ./presel_STUDY_vars/<tree>/<system>/
 // root -l -b -q 'plot_dataMC.C("ntmix_X3872","PbPb23")'
+// root -l -b -q 'plot_dataMC.C("ntmix_X3872","PbPb25")'
 // root -l -b -q 'plot_dataMC.C("ntKp","PbPb23")'    // B+
 // root -l -b -q 'plot_dataMC.C("ntKstar","PbPb23")' // B0
 // root -l -b -q 'plot_dataMC.C("ntphi","PbPb23")'   // Bs
@@ -46,8 +49,10 @@ bool hasVariableForDraw(TTree *tree, TString var)
     return false;
 }
 
-void plot_dataMC(TString TREE ="ntmix_X3872", TString systemNAME = "ppRef", TString MCWEIGHT = "pThatreweight")
+void plot_dataMC(TString TREE ="ntmix_X3872", TString systemNAME = "ppRef", TString MCWEIGHT = "")
 {
+    // the MC weight of the fits (fitER/fit_inputs.sh mc_weight): PbPb pThat x centrality (Ncoll), ppRef pThat
+    if (MCWEIGHT == "") MCWEIGHT = systemNAME.BeginsWith("PbPb") ? "pThatXncoll" : "pThatreweight";
 
     //VARIABLES
     //VARIABLES
@@ -174,7 +179,7 @@ void plot_dataMC(TString TREE ="ntmix_X3872", TString systemNAME = "ppRef", TStr
             path_to_data = sampleBase + "/flat_ntmix_PbPb23_DATA.root";
             path_to_MC = sampleBase + "/flat_ntmix_PbPb23_MC_X3872_official.root";
             path_to_MC_spec = sampleBase + "/flat_ntmix_PbPb23_MC_PSI2S_official.root";
-        } else if (systemNAME == "PbPb24") {
+        } else if (systemNAME == "PbPb24" || systemNAME == "PbPb25") {
             sampleDir = systemNAME;
             sampleTag = systemNAME;
             const TString sampleBase = Form("%s/X3872/%s", sharingDir.Data(), sampleDir.Data());
@@ -206,11 +211,6 @@ void plot_dataMC(TString TREE ="ntmix_X3872", TString systemNAME = "ppRef", TStr
     chain.Add(path_to_data.Data());
     TFile *file_MC = TFile::Open(path_to_MC.Data(), "READ");
     file_MC->GetObject(mcTreeName.Data(), tree_MC);
-    // the MC weight must be a branch of the flat MC (pThatreweight): a product weight (pThatXmult, ...) is not one
-    if (!tree_MC->GetBranch(MCWEIGHT)) {
-        std::cerr << "[plot_dataMC] WARNING: MC weight " << MCWEIGHT << " is not an MC branch, nothing plotted\n";
-        return;
-    }
     TFile *file_MC_spec = nullptr;
     if (!path_to_MC_spec.IsNull()) {
         file_MC_spec = TFile::Open(path_to_MC_spec.Data(), "READ");
@@ -224,6 +224,27 @@ void plot_dataMC(TString TREE ="ntmix_X3872", TString systemNAME = "ppRef", TStr
     if (tree_MC_spec) {
         std::cout << " MC spec entries: " << tree_MC_spec->GetEntries() << std::endl;
     }
+
+    TString sideband = "(Bmass > 5.55)";
+    if(TREE == "ntmix_X3872"){ sideband = "(((Bmass > 3.95) & (Bmass < 4.00)) || ((Bmass > 3.75) & (Bmass < 3.80)))";}
+
+    // the selection: B mesons the pre-cut of their ML cases (selectionER/ML_selection/settings.py B_PRE_CUT), X(3872)
+    // pT 15-50 GeV, |y| < 2.4, Q < 0.15, Bchi2Prob > 0.01
+    TString ANYsel = "((Bpt > 7.5) && (Bpt < 50)) && (abs(By) < 2.4) && (Bchi2Prob > 0.05)";
+    if (TREE == "ntmix_X3872") ANYsel = "((Bpt > 15) && (Bpt < 50)) && (abs(By) < 2.4) && (BQvalue < 0.15) && (Bchi2Prob > 0.01)";
+
+    // one pass per sample: the selected candidates copied to memory, every plot drawn from the copies;
+    // the MC copies get the column mcWeight, pThatreweight x the event weight of MCWEIGHT (flatER/EventWeight.h)
+    gROOT->cd();
+    TTree *data_sel = chain.CopyTree(Form("%s && %s", sideband.Data(), ANYsel.Data()));
+    TTree *mc_sel = tree_MC->CopyTree(ANYsel);
+    AddMCWeightBranch(mc_sel, MCWEIGHT, mcTreeName, systemNAME);
+    TTree *spec_sel = nullptr;
+    if (tree_MC_spec) {
+        spec_sel = tree_MC_spec->CopyTree(ANYsel);
+        AddMCWeightBranch(spec_sel, MCWEIGHT, mcTreeNameSpec, systemNAME);
+    }
+    std::cout << "[plot_dataMC] selected DATA sideband: " << data_sel->GetEntries() << ", MC: " << mc_sel->GetEntries() << std::endl;
 
     int nVars = sizeof(variables)/sizeof(variables[0]);
     for (int i = 0; i < nVars; ++i){
@@ -271,20 +292,8 @@ void plot_dataMC(TString TREE ="ntmix_X3872", TString systemNAME = "ppRef", TStr
         TH1F *hist_BKG = new TH1F("hist_BKG" , Form("; %s; Entries / %.3f ", Xlabel.Data(), bin_length_MEV) , nbinsVARhistos, hist_Xlow ,hist_Xhigh);
         TH1F *hist_spec = new TH1F("hist_spec", Form("; %s; Entries / %.3f ", Xlabel.Data(), bin_length_MEV) , nbinsVARhistos, hist_Xlow ,hist_Xhigh);
                
-        TString sideband = "1";
-        if(TREE == "ntmix_X3872"){ sideband = "(((Bmass > 3.95) & (Bmass < 4.00)) || ((Bmass > 3.75) & (Bmass < 3.80)))";}
-        else {sideband = "(Bmass > 5.55)";}
-
-        TString ANYsel = "1";
-        TString ANA_region = "Bpt > 7.5 && Bpt < 50";
-        if (TREE == "ntmix_X3872") ANA_region += " && BQvalue < 0.2";  // not applied in flatER
-        if (TREE == "ntmix_X3872" && systemNAME == "PbPb23") {
-            ANA_region = "(Bpt > 15 && Bpt < 50) && (abs(By) < 2.4) && "
-                         "(BQvalue < 0.15) && (Bchi2Prob > 0.05)";
-        }
-        const TString mcCut = Form("%s && %s", ANYsel.Data(), ANA_region.Data());
-        if (drawMC) tree_MC->Draw(Form("%s >> hist_SIG", var.Data()), Form("(%s) * %s", mcCut.Data(), MCWEIGHT.Data()));
-        if (drawData) chain.Draw(Form("%s >> hist_BKG", var.Data()), Form(" %s && %s && %s", sideband.Data(), ANYsel.Data(), ANA_region.Data()));
+        if (drawMC) mc_sel->Draw(Form("%s >> hist_SIG", var.Data()), "mcWeight");
+        if (drawData) data_sel->Draw(Form("%s >> hist_BKG", var.Data()));
         const double selectedSignalEntries = hist_SIG->GetEntries();
         const double selectedDataEntries = hist_BKG->GetEntries();
 
@@ -299,7 +308,7 @@ void plot_dataMC(TString TREE ="ntmix_X3872", TString systemNAME = "ppRef", TStr
         hist_SIG->SetMinimum(0.0);
 
         if (specTree) {
-            specTree->Draw(Form("%s >> hist_spec", var.Data()), Form("(%s) * %s", mcCut.Data(), MCWEIGHT.Data()));
+            spec_sel->Draw(Form("%s >> hist_spec", var.Data()), "mcWeight");
             hist_spec->SetLineWidth(3);
             hist_spec->SetFillStyle(0);
             if (hist_spec->Integral() > 0) hist_spec->Scale(1.0 / hist_spec->Integral(""));
@@ -330,8 +339,6 @@ void plot_dataMC(TString TREE ="ntmix_X3872", TString systemNAME = "ppRef", TStr
 
         // Add legend instead of stats boxes
         TString sidebandLatex = sideband;
-        if (ANYsel == "1") { ANYsel = ""; }
-        else {var += "_SELECTED";}
         sidebandLatex.ReplaceAll("B", "");
         // Split sideband into two lines only when a || operator is present.
         TString sidebandLine1 = sidebandLatex;
@@ -341,12 +348,12 @@ void plot_dataMC(TString TREE ="ntmix_X3872", TString systemNAME = "ppRef", TStr
             sidebandLine1.Remove(splitPos);
             sidebandLine2 = sidebandLatex(splitPos, sidebandLatex.Length() - splitPos);
         }
-        
+
         TLegend *leg = new TLegend(0.18, 0.62, 0.4, 0.93, NULL, "brNDC");
         leg->SetBorderSize(0);
         leg->SetFillStyle(0);
         leg->SetTextSize(0.035);
-        leg->SetHeader(Form("#bf{%s}, %s", systemNAME.Data(), ANYsel.Data()));
+        leg->SetHeader(Form("#bf{%s}, ML pre-selection, MC #times %s", systemNAME.Data(), MCWEIGHT.Data()));
         if (!drawMC) {}
         else if (TREE == "ntmix_X3872" && var == "Bmass") {
             leg->AddEntry(hist_SIG, Form("X(3872) MC, N_{sig} = %.0f", selectedSignalEntries), "l");
@@ -379,6 +386,9 @@ void plot_dataMC(TString TREE ="ntmix_X3872", TString systemNAME = "ppRef", TStr
         delete canvas;
     }
 
+    delete data_sel;
+    delete mc_sel;
+    delete spec_sel;
     file_MC->Close();
     delete file_MC;
     if (file_MC_spec) {

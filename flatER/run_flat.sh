@@ -5,7 +5,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -L)"
 MACRO_NAME="Flat_TREEs.C"
 PLOT_MACRO_NAME="PlotReweightComparison.C"
-FILELIST_DIR="${SCRIPT_DIR}/filelists"
+FILELIST_DIR="${FLAT_FILELIST_DIR:-${SCRIPT_DIR}/filelists}"   # FLAT_FILELIST_DIR: optional other list directory (with DATA/ and MC/)
 MC_NORM_FILE="${SCRIPT_DIR}/config/mc_normalization.csv"
 REWEIGHT_PLOT_DIR="${SCRIPT_DIR}/reweighting_comparisons"
 

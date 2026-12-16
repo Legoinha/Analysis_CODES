@@ -1,13 +1,13 @@
 #pragma once
 
-// Shape comparison of flat ntmix samples, shared by ComparePbPbDataYears.C, ComparePbPbMCYears.C and
-// ComparePbPbMCPrivateOfficial.C: the same variable pages, one RDataFrame event loop per sample, every
+// Shape comparison of flat ntmix samples, shared by ComparePbPbDataYears.C and ComparePbPbMCYears.C: the same
+// variable pages, one RDataFrame event loop per sample, every
 // distribution normalized to unit area inside the plotted range, legends with mean and standard deviation.
 
-// The 2018 phase space (selectionER/ML_selection/settings.py X_PHASE_SPACE_2018), where Run 3 is compared with the
-// 2018 legacy samples: the cuts below plus the dimuon mass cut, |m_mumu - m_J/psi| < 0.05 rebuilt from the muons
-// (no flat file stores Bmumumass yet; settings.py MUMU_CUT). The 2018 files already hold Bchi2Prob > 0.10,
-// BQvalue < 0.20 and the dimuon mass cut; their DATA also hiBin <= 180, not applied to Run 3.
+// The 2018 phase space, where Run 3 is compared with the 2018 legacy samples: the cuts below plus the dimuon mass
+// cut, |m_mumu - m_J/psi| < 0.05 rebuilt from the muons (no flat file stores Bmumumass yet; settings.py MUMU_CUT).
+// The 2018 files already hold Bchi2Prob > 0.10, BQvalue < 0.20 and the dimuon mass cut; their DATA also hiBin <= 180,
+// not applied to Run 3.
 const TString kCut2018 = "Bpt > 15 && Bpt < 50 && abs(By) < 1.6 && Bchi2Prob > 0.10 && BQvalue < 0.20";
 const TString kMumuCut2018 = "abs(sqrt(2*0.011163697 + 2*(sqrt(Bmu1pt*Bmu1pt*cosh(Bmu1eta)*cosh(Bmu1eta) + 0.011163697)"
     "*sqrt(Bmu2pt*Bmu2pt*cosh(Bmu2eta)*cosh(Bmu2eta) + 0.011163697)"
@@ -89,7 +89,7 @@ const std::vector<Variable> kJpsiDipionVars = {
     {"Btktky", "y(#pi#pi)",             50, -2.5, 2.5}
 };
 
-// Feature-study pool (selectionER/ML_selection/settings.py POOL), with the subleading muon pT.
+// The leading and subleading track and muon pT and the largest track and muon Delta R to the J/psi.
 const std::vector<Variable> kPoolVars = {
     {"BtrkLeadPt", "leading p_{T}(#pi) [GeV/c]",    50, 0., 3.},
     {"BtrkSubPt",  "subleading p_{T}(#pi) [GeV/c]", 50, 0., 3.},
@@ -99,7 +99,7 @@ const std::vector<Variable> kPoolVars = {
     {"BmuMaxdR",   "max #DeltaR(#mu, J/#psi)",      50, 0., 0.9}
 };
 
-// Production classifier inputs (selectionER/ML_selection/settings.py FEATURES).
+// Track 1 Delta R, track 2 pT, muon pT and eta, track pT imbalance, J/psi and pipi eta.
 const std::vector<Variable> kProductionVars = {
     {"Btrk1dR",   "#DeltaR(#pi_{1}, J/#psi)", 50, 0., 0.8},
     {"Btrk2Pt",   "p_{T}(#pi_{2}) [GeV/c]",   50, 0., 5.},
@@ -199,7 +199,7 @@ inline void CompareSamples(const std::vector<Sample> &samples, const TString &se
         std::cout << samples[j].label << ": " << *counts[j] << " candidates after the selection in "
                   << samples[j].fileName << std::endl;
         // a branch can be outside the plotted range for a whole sample (nPV and nChargedTracks_UNCORR
-        // are -1 in forests made before the 2026-10-14 Bfinder patch, e.g. the PbPb23 official MC)
+        // are -1 in forests made before the 2026-10-14 Bfinder patch and in the 2018 legacy files)
         for (auto &[branch, histogram] : histograms[j])
             if (histogram->Integral() > 0.) histogram->Scale(1. / histogram->Integral());
     }

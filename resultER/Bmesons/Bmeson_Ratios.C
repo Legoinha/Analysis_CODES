@@ -23,15 +23,16 @@
 #include "../aux.h"
 #include "../external/CMS-HIN-19-011_BsOverBp.h"
 
-// B-meson production ratios in PbPb, Bs/B+ and B0/B+, versus pT (VAR Bpt) or centrality (VAR CentBin): run from
+// B-meson production ratios in PbPb, Bs/B+ and B0/B+, versus pT (VAR Bpt), centrality (VAR CentBin) or multiplicity (VAR
+// nChargedTracks, the efficiency-corrected one: PbPb23 and PbPb24 only, fitER/combinedANA/doCombinedRoofit.sh): run from
 // resultER/Bmesons/.
 //
 // Every year is corrected on its own: the nominal corrected yield of a tree in a year is the 2D raw sPlot one of effER,
 // its error the statistical one of the sPlot reading (data sWeights and Acc x Eff map):
 //   Bpt      effER/output/<TREE>/<YEAR>/ROOTs/<TREE>_<YEAR>_Bpt_2D_raw_sPlot_CorrectedYields.root (inclusive maps)
-//   CentBin  ACCEFF "inclusive" (default, user 2026-11-24, as X(3872)/psi(2S)): the inclusive maps, as for pT;
-//            ACCEFF "binned": the maps of each centrality bin, effER/centMultBinned/output/<TREE>/<YEAR>/ROOTs/
-//            <TREE>_<YEAR>_CentBin_2D_raw_sPlot_binned_CorrectedYields.root (Acc x Eff depends on centrality beyond pT and
+//   CentBin, nChargedTracks  ACCEFF "inclusive" (default, user 2026-11-24, as X(3872)/psi(2S)): the inclusive maps, as
+//            for pT; ACCEFF "binned": the maps of each bin, effER/centMultBinned/output/<TREE>/<YEAR>/ROOTs/
+//            <TREE>_<YEAR>_<VAR>_2D_raw_sPlot_binned_CorrectedYields.root (Acc x Eff depends on centrality beyond pT and
 //            |y|), outputs *_binnedAccEff (AccEffInput, ../aux.h)
 // The Acc x Eff method source quotes one case of METHODS_comparison, kQuotedAccEffMethod (../aux.h).
 // The years are then added up, case by case.
@@ -53,10 +54,12 @@
 //
 // Outputs (output/): pbpb_ntphi_over_ntKp_<VAR>.pdf, pbpb_ntKstar_over_ntKp_<VAR>.pdf (years added up), *_years.pdf
 // (the ratio of each year on its own, to check the years agree), pbpb_ntphi_over_ntKp_<VAR>_comparison_RUN2.pdf (Bs/B+
-// with the Run 2 CMS result, ../external/CMS-HIN-19-011_BsOverBp.h), root_files/<stem>.root.
+// with the Run 2 CMS result, ../external/CMS-HIN-19-011_BsOverBp.h; pT and centrality), root_files/<stem>.root. The
+// header of the summed years names them (PbPb2326, PbPb2324).
 //
 // root -l -b -q 'Bmeson_Ratios.C({"PbPb23","PbPb24","PbPb25","PbPb26"},"Bpt")'
 // root -l -b -q 'Bmeson_Ratios.C({"PbPb23","PbPb24","PbPb25","PbPb26"},"CentBin")'
+// root -l -b -q 'Bmeson_Ratios.C({"PbPb23","PbPb24"},"nChargedTracks")'
 
 // PDG: B+ -> J/psi K+; Bs -> J/psi phi x phi -> K+K-; B0 -> J/psi K*0 x K*0 -> K+pi- (2/3)
 static const std::map<TString, double> kBR = {
@@ -231,7 +234,7 @@ static void StyleFrame(TH1D* frame, double yMax)
 
 // The years added up: points with statistical errors, systematic boxes; the ratio named in the legend, one entry for the
 // point and its box.
-static void SaveSummedRatio(const Ratio& r, const TString& stem)
+static void SaveSummedRatio(const Ratio& r, const TString& stem, const TString& header)
 {
     TCanvas c(Form("c_%s", stem.Data()), "", 700, 700);
     TPad* pad = RatioPad(&c);
@@ -262,14 +265,14 @@ static void SaveSummedRatio(const Ratio& r, const TString& stem)
     leg.AddEntry(&entry, r.value->GetYaxis()->GetTitle(), "lepf");
     leg.Draw();
     pad->RedrawAxis();
-    DrawCmsHeader(&c, "PbPb2326");
+    DrawCmsHeader(&c, header);
     c.SaveAs(Form("output/%s.pdf", stem.Data()));
     delete frame;
 }
 
 // Bs/B+ of Run 3 (years added up) with the Run 2 CMS result (PbPb 5.02 TeV, CMS-HIN-19-011): points with statistical
 // errors, systematic boxes, the frame over both binnings.
-static void SaveRun2Comparison(const Ratio& r, const TString& var, const TString& stem)
+static void SaveRun2Comparison(const Ratio& r, const TString& var, const TString& stem, const TString& header)
 {
     const std::vector<Run2RatioPoint>& run2 = var == "CentBin" ? kRun2BsOverBpCent : kRun2BsOverBpPt;
     const TAxis* bins = r.value->GetXaxis();
@@ -322,13 +325,14 @@ static void SaveRun2Comparison(const Ratio& r, const TString& var, const TString
     leg.AddEntry(g2, var == "CentBin" ? "Run 2 CMS, 5.02 TeV (p_{T} 10-50 GeV)" : "Run 2 CMS, 5.02 TeV (|y|<2.4)", "lep");
     leg.Draw();
     pad->RedrawAxis();
-    DrawCmsHeader(&c, "PbPb2326");
+    DrawCmsHeader(&c, header);
     c.SaveAs(Form("output/%s.pdf", stem.Data()));
 }
 
 // The ratio of each year on its own: points with statistical errors, systematic boxes. The horizontal axis is one
 // category per analysis bin, labelled with its range, the years side by side inside it.
-static void SaveYearRatios(const std::vector<Ratio>& ratios, const std::vector<TString>& years, const TString& stem)
+static void SaveYearRatios(const std::vector<Ratio>& ratios, const std::vector<TString>& years, const TString& stem,
+                           const TString& header)
 {
     const int colors[] = {kBlack, kBlue + 1, kRed + 1, kGreen + 2};
     const int markers[] = {20, 21, 22, 33};
@@ -381,7 +385,7 @@ static void SaveYearRatios(const std::vector<Ratio>& ratios, const std::vector<T
     }
     leg.Draw();
     pad->RedrawAxis();
-    DrawCmsHeader(&c, "PbPb2326");
+    DrawCmsHeader(&c, header);
     c.SaveAs(Form("output/%s.pdf", stem.Data()));
 }
 
@@ -390,6 +394,7 @@ void Bmeson_Ratios(std::vector<TString> YEARS = {"PbPb23", "PbPb24", "PbPb25", "
 {
     const AccEffInput accEff = GetAccEffInput(VAR, ACCEFF);
     const TString varTag = VAR + (VAR != "Bpt" && ACCEFF == "binned" ? "_binnedAccEff" : "");
+    const TString header = YEARS.front() + TString(YEARS.back()).ReplaceAll("PbPb", "");   // PbPb2326, PbPb2324
     gStyle->SetOptStat(0);
     gSystem->mkdir("output/root_files", true);
     std::map<TString, std::vector<TreeYield>> perYear;
@@ -406,9 +411,9 @@ void Bmeson_Ratios(std::vector<TString> YEARS = {"PbPb23", "PbPb24", "PbPb25", "
         for (size_t y = 0; y < YEARS.size(); ++y) {
             years.push_back(BuildRatio(perYear[num][y], perYear["ntKp"][y], num, "ntKp", stem + "_" + YEARS[y], VAR));
         }
-        SaveSummedRatio(sum, stem);
-        SaveYearRatios(years, YEARS, stem + "_years");
-        if (num == "ntphi") SaveRun2Comparison(sum, VAR, stem + "_comparison_RUN2");
+        SaveSummedRatio(sum, stem, header);
+        SaveYearRatios(years, YEARS, stem + "_years", header);
+        if (num == "ntphi" && VAR != "nChargedTracks") SaveRun2Comparison(sum, VAR, stem + "_comparison_RUN2", header);   // no Run 2 multiplicity result
 
         std::cout << "[Bmeson_Ratios] " << stem << " (production ratio, BR " << kBR.at(num) << " / " << kBR.at("ntKp") << ")" << std::endl;
         for (int b = 1; b <= sum.value->GetNbinsX(); ++b) {

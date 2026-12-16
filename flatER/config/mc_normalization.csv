@@ -80,6 +80,13 @@ PbPb23,ntmix,x3872,nonprompt,10,X3872ToJpsiRho_nonprompt_pthat10_,5.212e+06,3.67
 PbPb23,ntmix,x3872,nonprompt,15,X3872ToJpsiRho_nonprompt_pthat15_,1.474e+06,4.009e-01
 PbPb23,ntmix,x3872,nonprompt,30,X3872ToJpsiRho_nonprompt_pthat30_,1.172e+05,4.617e-01
 PbPb23,ntmix,x3872,nonprompt,50,X3872ToJpsiRho_nonprompt_pthat50_,1.419e+04,5.012e-01
+# PbPb23 _enlarged private production (X3872/MC_private_prod_2023 --enlarged, incl. recovery_v1; gen cand pT>9.5): eff from tests/filter_eff_enlarged/SUMMARY.txt
+PbPb23,ntmix,x3872,prompt,5,X3872ToJpsiRho_prompt_pthat5_enlarged_,2.030e+06,1.134e-01,9.5
+PbPb23,ntmix,x3872,prompt,10,X3872ToJpsiRho_prompt_pthat10_enlarged_,1.098e+05,4.998e-01,9.5
+PbPb23,ntmix,x3872,prompt,15,X3872ToJpsiRho_prompt_pthat15_enlarged_,1.495e+04,6.418e-01,9.5
+PbPb23,ntmix,x3872,nonprompt,5,X3872ToJpsiRho_nonprompt_pthat5_enlarged_,2.506e+07,4.390e-02,9.5
+PbPb23,ntmix,x3872,nonprompt,10,X3872ToJpsiRho_nonprompt_pthat10_enlarged_,5.204e+06,1.731e-01,9.5
+PbPb23,ntmix,x3872,nonprompt,15,X3872ToJpsiRho_nonprompt_pthat15_enlarged_,1.475e+06,3.244e-01,9.5
 # PbPb24 private productions (MC_PbPb2024_141X_MINIAOD_v1, X3872/MC_private_prod_2024): xsec before the filter and filter efficiency
 # measured GEN-only with 100k events (MC_private_prod_2024/tests/filter_eff/SUMMARY.txt).
 PbPb24,ntmix,psi2s,prompt,5,Psi2SToJpsiPiPi_prompt_pthat5_,2.999e+05,4.723e-01
@@ -102,6 +109,13 @@ PbPb24,ntmix,x3872,nonprompt,10,X3872ToJpsiRho_nonprompt_pthat10_,5.209e+06,3.61
 PbPb24,ntmix,x3872,nonprompt,15,X3872ToJpsiRho_nonprompt_pthat15_,1.478e+06,4.008e-01
 PbPb24,ntmix,x3872,nonprompt,30,X3872ToJpsiRho_nonprompt_pthat30_,1.171e+05,4.611e-01
 PbPb24,ntmix,x3872,nonprompt,50,X3872ToJpsiRho_nonprompt_pthat50_,1.417e+04,5.014e-01
+# PbPb24 _enlarged private production (X3872/MC_private_prod_2024 --enlarged, incl. recovery_v1 + recovery2_v1; gen cand pT>9.5): eff from tests/filter_eff_enlarged/SUMMARY.txt
+PbPb24,ntmix,x3872,prompt,5,X3872ToJpsiRho_prompt_pthat5_enlarged_,2.045e+06,1.137e-01,9.5
+PbPb24,ntmix,x3872,prompt,10,X3872ToJpsiRho_prompt_pthat10_enlarged_,1.100e+05,4.835e-01,9.5
+PbPb24,ntmix,x3872,prompt,15,X3872ToJpsiRho_prompt_pthat15_enlarged_,1.500e+04,5.997e-01,9.5
+PbPb24,ntmix,x3872,nonprompt,5,X3872ToJpsiRho_nonprompt_pthat5_enlarged_,2.515e+07,4.360e-02,9.5
+PbPb24,ntmix,x3872,nonprompt,10,X3872ToJpsiRho_nonprompt_pthat10_enlarged_,5.209e+06,1.729e-01,9.5
+PbPb24,ntmix,x3872,nonprompt,15,X3872ToJpsiRho_nonprompt_pthat15_enlarged_,1.476e+06,3.245e-01,9.5
 # PbPb25 private productions (MC_PbPb2025_151X_MINIAOD_v1, X3872/MC_private_prod_2025): xsec before the filter and filter efficiency
 # measured GEN-only with 100k events (MC_private_prod_2025/tests/filter_eff/SUMMARY.txt).
 PbPb25,ntmix,psi2s,prompt,5,Psi2SToJpsiPiPi_prompt_pthat5_,2.999e+05,4.723e-01
@@ -119,6 +133,11 @@ PbPb25,ntmix,x3872,prompt,10,X3872ToJpsiRho_prompt_pthat10_,1.100e+05,5.901e-01
 PbPb25,ntmix,x3872,prompt,15,X3872ToJpsiRho_prompt_pthat15_,1.503e+04,6.560e-01
 PbPb25,ntmix,x3872,prompt,30,X3872ToJpsiRho_prompt_pthat30_,4.682e+02,7.229e-01
 PbPb25,ntmix,x3872,prompt,50,X3872ToJpsiRho_prompt_pthat50_,3.823e+01,7.638e-01
+# PbPb25 _enlarged private production (X3872/MC_private_prod_2025, crab_private_mc_2025.py --enlarged, incl. its _recovery tasks):
+# generator filter final candidate pT > 9.5 GeV, eff from tests/filter_eff_enlarged/SUMMARY.txt (300k GEN events).
+PbPb25,ntmix,x3872,prompt,5,X3872ToJpsiRho_prompt_pthat5_enlarged_,2.045e+06,1.137e-01,9.5
+PbPb25,ntmix,x3872,prompt,10,X3872ToJpsiRho_prompt_pthat10_enlarged_,1.100e+05,4.835e-01,9.5
+PbPb25,ntmix,x3872,prompt,15,X3872ToJpsiRho_prompt_pthat15_enlarged_,1.500e+04,5.997e-01,9.5
 PbPb25,ntmix,x3872,nonprompt,5,X3872ToJpsiRho_nonprompt_pthat5_,2.514e+07,3.192e-01
 PbPb25,ntmix,x3872,nonprompt,10,X3872ToJpsiRho_nonprompt_pthat10_,5.209e+06,3.619e-01
 PbPb25,ntmix,x3872,nonprompt,15,X3872ToJpsiRho_nonprompt_pthat15_,1.478e+06,4.008e-01
@@ -145,3 +164,58 @@ PbPb23,ntKstar,bzero,inclusive,10,B0_to_JPsiKStar_pthat10_Bfinder_pbpb23,1.804e9
 PbPb23,ntKstar,bzero,inclusive,15,B0_to_JPsiKStar_pthat15_Bfinder_pbpb23,4.436e8,1.790e-2
 PbPb23,ntKstar,bzero,inclusive,30,B0_to_JPsiKStar_pthat30_Bfinder_pbpb23,3.230e7,2.920e-2
 PbPb23,ntKstar,bzero,inclusive,50,B0_to_JPsiKStar_pthat50_Bfinder_pbpb23,3.894e6,3.300e-2
+# PbPb26 private production (MC_PbPb2026_161X_MINIAOD_v1, X3872/MC_private_prod_2026, Pythia 8.317): ONE production per sample, ALL pThat
+# bins generated with final-candidate pT > 9.5 GeV (pt9p5 fragments) -> gen_pt_min 9.5 everywhere; xsec before filter, filter eff (300k GEN events)
+PbPb26,ntmix,x3872,prompt,5,X3872ToJpsiRho_prompt_pthat5_,2.039e+06,1.121e-01,9.5
+PbPb26,ntmix,x3872,prompt,10,X3872ToJpsiRho_prompt_pthat10_,1.101e+05,4.858e-01,9.5
+PbPb26,ntmix,x3872,prompt,15,X3872ToJpsiRho_prompt_pthat15_,1.496e+04,5.985e-01,9.5
+PbPb26,ntmix,x3872,prompt,30,X3872ToJpsiRho_prompt_pthat30_,4.681e+02,6.445e-01,9.5
+PbPb26,ntmix,x3872,prompt,50,X3872ToJpsiRho_prompt_pthat50_,3.832e+01,6.678e-01,9.5
+PbPb26,ntmix,x3872,nonprompt,5,X3872ToJpsiRho_nonprompt_pthat5_,2.520e+07,4.300e-02,9.5
+PbPb26,ntmix,x3872,nonprompt,10,X3872ToJpsiRho_nonprompt_pthat10_,5.202e+06,1.728e-01,9.5
+PbPb26,ntmix,x3872,nonprompt,15,X3872ToJpsiRho_nonprompt_pthat15_,1.479e+06,3.253e-01,9.5
+PbPb26,ntmix,x3872,nonprompt,30,X3872ToJpsiRho_nonprompt_pthat30_,1.171e+05,4.491e-01,9.5
+PbPb26,ntmix,x3872,nonprompt,50,X3872ToJpsiRho_nonprompt_pthat50_,1.418e+04,4.914e-01,9.5
+PbPb26,ntmix,psi2s,prompt,5,Psi2SToJpsiPiPi_prompt_pthat5_,2.998e+05,5.660e-02,9.5
+PbPb26,ntmix,psi2s,prompt,10,Psi2SToJpsiPiPi_prompt_pthat10_,3.613e+04,2.440e-01,9.5
+PbPb26,ntmix,psi2s,prompt,15,Psi2SToJpsiPiPi_prompt_pthat15_,8.491e+03,3.598e-01,9.5
+PbPb26,ntmix,psi2s,prompt,30,Psi2SToJpsiPiPi_prompt_pthat30_,5.415e+02,4.844e-01,9.5
+PbPb26,ntmix,psi2s,prompt,50,Psi2SToJpsiPiPi_prompt_pthat50_,5.820e+01,5.591e-01,9.5
+PbPb26,ntmix,psi2s,nonprompt,5,Psi2SToJpsiPiPi_nonprompt_pthat5_,2.517e+07,6.250e-02,9.5
+PbPb26,ntmix,psi2s,nonprompt,10,Psi2SToJpsiPiPi_nonprompt_pthat10_,5.200e+06,2.536e-01,9.5
+PbPb26,ntmix,psi2s,nonprompt,15,Psi2SToJpsiPiPi_nonprompt_pthat15_,1.480e+06,5.000e-01,9.5
+PbPb26,ntmix,psi2s,nonprompt,30,Psi2SToJpsiPiPi_nonprompt_pthat30_,1.171e+05,7.276e-01,9.5
+PbPb26,ntmix,psi2s,nonprompt,50,Psi2SToJpsiPiPi_nonprompt_pthat50_,1.414e+04,7.984e-01,9.5
+PbPb25,ntmix,psi2s,nonprompt,5,Psi2SToJpsiPiPi_nonprompt_pthat5_enlarged_,2.518e+07,6.320e-02,9.5
+PbPb25,ntmix,psi2s,nonprompt,10,Psi2SToJpsiPiPi_nonprompt_pthat10_enlarged_,5.208e+06,2.548e-01,9.5
+PbPb25,ntmix,psi2s,nonprompt,15,Psi2SToJpsiPiPi_nonprompt_pthat15_enlarged_,1.478e+06,5.013e-01,9.5
+PbPb25,ntmix,psi2s,prompt,5,Psi2SToJpsiPiPi_prompt_pthat5_enlarged_,2.998e+05,5.870e-02,9.5
+PbPb25,ntmix,psi2s,prompt,10,Psi2SToJpsiPiPi_prompt_pthat10_enlarged_,3.612e+04,2.486e-01,9.5
+PbPb25,ntmix,psi2s,prompt,15,Psi2SToJpsiPiPi_prompt_pthat15_enlarged_,8.493e+03,3.660e-01,9.5
+PbPb25,ntmix,x3872,nonprompt,5,X3872ToJpsiRho_nonprompt_pthat5_enlarged_,2.515e+07,4.360e-02,9.5
+PbPb25,ntmix,x3872,nonprompt,10,X3872ToJpsiRho_nonprompt_pthat10_enlarged_,5.209e+06,1.729e-01,9.5
+PbPb25,ntmix,x3872,nonprompt,15,X3872ToJpsiRho_nonprompt_pthat15_enlarged_,1.476e+06,3.245e-01,9.5
+PbPb24,ntmix,psi2s,nonprompt,5,Psi2SToJpsiPiPi_nonprompt_pthat5_enlarged_,2.518e+07,6.320e-02,9.5
+PbPb24,ntmix,psi2s,nonprompt,10,Psi2SToJpsiPiPi_nonprompt_pthat10_enlarged_,5.208e+06,2.548e-01,9.5
+PbPb24,ntmix,psi2s,nonprompt,15,Psi2SToJpsiPiPi_nonprompt_pthat15_enlarged_,1.478e+06,5.013e-01,9.5
+PbPb24,ntmix,psi2s,prompt,5,Psi2SToJpsiPiPi_prompt_pthat5_enlarged_,2.998e+05,5.870e-02,9.5
+PbPb24,ntmix,psi2s,prompt,10,Psi2SToJpsiPiPi_prompt_pthat10_enlarged_,3.612e+04,2.486e-01,9.5
+PbPb24,ntmix,psi2s,prompt,15,Psi2SToJpsiPiPi_prompt_pthat15_enlarged_,8.493e+03,3.660e-01,9.5
+PbPb23,ntmix,psi2s,nonprompt,5,Psi2SToJpsiPiPi_nonprompt_pthat5_enlarged_,2.507e+07,6.240e-02,9.5
+PbPb23,ntmix,psi2s,nonprompt,10,Psi2SToJpsiPiPi_nonprompt_pthat10_enlarged_,5.199e+06,2.540e-01,9.5
+PbPb23,ntmix,psi2s,nonprompt,15,Psi2SToJpsiPiPi_nonprompt_pthat15_enlarged_,1.478e+06,5.003e-01,9.5
+PbPb23,ntmix,psi2s,prompt,5,Psi2SToJpsiPiPi_prompt_pthat5_enlarged_,2.984e+05,7.510e-02,9.5
+PbPb23,ntmix,psi2s,prompt,10,Psi2SToJpsiPiPi_prompt_pthat10_enlarged_,3.609e+04,3.407e-01,9.5
+PbPb23,ntmix,psi2s,prompt,15,Psi2SToJpsiPiPi_prompt_pthat15_enlarged_,8.468e+03,5.156e-01,9.5
+ppRef,ntmix,psi2s,nonprompt,5,Psi2SToJpsiPiPi_nonprompt_pthat5_enlarged_,2.518e+07,3.004e-01,5
+ppRef,ntmix,psi2s,nonprompt,10,Psi2SToJpsiPiPi_nonprompt_pthat10_enlarged_,5.208e+06,5.479e-01,5
+ppRef,ntmix,psi2s,nonprompt,15,Psi2SToJpsiPiPi_nonprompt_pthat15_enlarged_,1.478e+06,6.385e-01,5
+ppRef,ntmix,psi2s,prompt,5,Psi2SToJpsiPiPi_prompt_pthat5_enlarged_,2.998e+05,2.861e-01,5
+ppRef,ntmix,psi2s,prompt,10,Psi2SToJpsiPiPi_prompt_pthat10_enlarged_,3.612e+04,4.494e-01,5
+ppRef,ntmix,psi2s,prompt,15,Psi2SToJpsiPiPi_prompt_pthat15_enlarged_,8.493e+03,5.156e-01,5
+ppRef,ntmix,x3872,nonprompt,5,X3872ToJpsiRho_nonprompt_pthat5_enlarged_,2.515e+07,1.964e-01,5
+ppRef,ntmix,x3872,nonprompt,10,X3872ToJpsiRho_nonprompt_pthat10_enlarged_,5.209e+06,3.420e-01,5
+ppRef,ntmix,x3872,nonprompt,15,X3872ToJpsiRho_nonprompt_pthat15_enlarged_,1.476e+06,3.941e-01,5
+ppRef,ntmix,x3872,prompt,5,X3872ToJpsiRho_prompt_pthat5_enlarged_,2.045e+06,4.066e-01,5
+ppRef,ntmix,x3872,prompt,10,X3872ToJpsiRho_prompt_pthat10_enlarged_,1.100e+05,5.896e-01,5
+ppRef,ntmix,x3872,prompt,15,X3872ToJpsiRho_prompt_pthat15_enlarged_,1.500e+04,6.557e-01,5

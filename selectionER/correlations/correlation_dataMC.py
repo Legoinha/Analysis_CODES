@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""Correlation matrices of the classifier variables of each case "<tree>/<year>" (its feature-study pool
-and production features, ML_selection/settings.py) and Bmass, in the training populations of the case,
-read from its skims (after the pre-cut): DATA in the training sidebands (background), and the signal MC
-weighted with pThatreweight (signal). Informative only.
+"""Correlation matrices of the feature-strategy expert inputs (ML_selection/settings.py EXPERT_FEATURES) and Bmass in the training
+populations of an ntmix case, read from its flat files after its pre-cut: DATA in the training sidebands
+(background), and the signal MC weighted with pThatreweight (signal). Informative only.
 
-Usage, in the LCG view:  python3 correlation_dataMC.py                      every case
-                         python3 correlation_dataMC.py ntKp/PbPb23 ntmix/PbPb18
+Usage, in the LCG view:  python3 correlation_dataMC.py                      every case of EXPERT_CASES and its _psi2s twin
+                         python3 correlation_dataMC.py ntmix/ppRef_10pt_y24_5chi2P_Q015_psi2s
 Output: <tree>/<year>/corr_<tree>_<year>_data_sidebands.pdf and corr_<tree>_<year>_mc_signal.pdf
 """
 import sys
@@ -18,8 +17,8 @@ import matplotlib.pyplot as plt
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "ML_selection" / "methods" / "ML_common"))
-import ml_plots
 import ml_samples
+import settings
 
 
 def draw(arrays, weights, variables, title, path, label):
@@ -41,7 +40,7 @@ def draw(arrays, weights, variables, title, path, label):
             ax.text(j, i, f"{matrix[i, j]:.2f}", ha="center", va="center", fontsize=8)
     fig.colorbar(image, ax=ax, fraction=0.046, pad=0.04)
     fig.tight_layout()
-    ml_plots.label_sample(fig, label)
+    fig.text(0.004, 0.996, label, ha="left", va="top", fontsize=10, fontweight="bold", bbox={"boxstyle": "round,pad=0.3", "facecolor": "white", "edgecolor": "0.5"})
     fig.savefig(path)
     plt.close(fig)
     print("Saved", path)
@@ -49,23 +48,27 @@ def draw(arrays, weights, variables, title, path, label):
 
 def main(name):
     c = ml_samples.case(name)
-    variables = c["universe"] + ["Bmass"]
+    variables = settings.EXPERT_FEATURES["feature"] + ["Bmass"]
+    cut_names = [n for n in ml_samples.CUT_NAMES.findall(c["pre_cut"]) if n not in ml_samples.CUT_FUNCTIONS]
+    label = f"{c['tree']} {c['year']}"
     out = HERE / c["tree"] / c["year"]
     out.mkdir(parents=True, exist_ok=True)
     stem = f"corr_{c['tree']}_{c['year']}"
-    data = ml_samples.read_branches(c["inputs"]["data"]["skim"], c["inputs"]["data"]["tree"], variables)[1]
+    data = ml_samples.read_branches(c["inputs"]["data"]["file"], c["inputs"]["data"]["tree"], ml_samples.source_branches(variables + cut_names))[1]
+    ml_samples.add_computed_features(data, variables)
     bmass = np.asarray(data["Bmass"], np.float64)
-    sideband = np.any([(bmass > low) & (bmass < high) for low, high in c["training_sidebands"]], axis=0)
-    data = {key: values[sideband] for key, values in data.items()}
-    draw(data, np.ones(int(sideband.sum())), variables, f"{c['label']} DATA training sidebands ({int(sideband.sum())} candidates)",
-         out / f"{stem}_data_sidebands.pdf", c["label"])
-    mc = ml_samples.read_branches(c["inputs"]["signal"]["skim"], c["inputs"]["signal"]["tree"],
-                                  variables + [ml_samples.MC_WEIGHT_BRANCH])[1]
-    draw(mc, np.asarray(mc[ml_samples.MC_WEIGHT_BRANCH], np.float64), variables,
-         f"{c['label']} {c['inputs']['signal']['label']}, pThat-weighted ({len(mc['Bmass'])} candidates)",
-         out / f"{stem}_mc_signal.pdf", c["label"])
+    keep = ml_samples.cut_mask(data, c["pre_cut"]) & np.any([(bmass > low) & (bmass < high) for low, high in c["training_sidebands"]], axis=0)
+    data = {key: values[keep] for key, values in data.items()}
+    draw(data, np.ones(int(keep.sum())), variables, f"{label} DATA training sidebands ({int(keep.sum())} candidates)", out / f"{stem}_data_sidebands.pdf", label)
+    signal = c["inputs"]["signal"]
+    mc = ml_samples.read_branches(signal["file"], signal["tree"], ml_samples.source_branches(variables + cut_names + [settings.MC_WEIGHT_BRANCH]))[1]
+    ml_samples.add_computed_features(mc, variables)
+    keep = ml_samples.cut_mask(mc, c["pre_cut"])
+    mc = {key: values[keep] for key, values in mc.items()}
+    draw(mc, np.asarray(mc[settings.MC_WEIGHT_BRANCH], np.float64), variables, f"{label} {signal['label']}, pThat-weighted ({int(keep.sum())} candidates)",
+         out / f"{stem}_mc_signal.pdf", label)
 
 
 if __name__ == "__main__":
-    for name in sys.argv[1:] or ml_samples.CASES:
+    for name in sys.argv[1:] or [f"ntmix/{case}{suffix}" for case in settings.EXPERT_CASES for suffix in ("", "_psi2s")]:
         main(name)
