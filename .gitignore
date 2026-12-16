@@ -24,6 +24,7 @@ selectionER/archived_optuna_runs/
 selectionER/*.json
 selectionER/ML_selection/skims/
 selectionER/ML_selection/results/
+selectionER/ML_selection/*.cc
 selectionER/scored_samples/
 selectionER/optimalCUT/
 selectionER/.ML_sync_backups/
