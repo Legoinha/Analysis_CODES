@@ -45,7 +45,7 @@
 //
 // root -l -b -q 'Closure_methods.C("ntmix_PSI2S","ppRef","Bpt")'
 // root -l -b -q 'Closure_methods.C("ntKp","PbPb23","CentBin","binned")'
-void Closure_methods(TString treename = "ntmix_X3872", TString SYSTEM = "ppRef", TString VAR = "Bpt", TString MAPS = "inclusive")
+void Closure_methods(TString treename = "ntmix_X3872", TString SYSTEM = "ppRef", TString VAR = "Bpt", TString MAPS = "inclusive", bool strict = false)
 {
     const bool varMaps = MAPS == "binned";
     const TString outputDir = Form("%s/%s/%s", varMaps ? "centMultBinned/output" : "output", treename.Data(), SYSTEM.Data());
@@ -129,7 +129,7 @@ void Closure_methods(TString treename = "ntmix_X3872", TString SYSTEM = "ppRef",
         std::vector<McCandidate> candidates;
         double yield, yieldError;
     };
-    auto readMcBin = [](RooWorkspace* ws, int bin) {
+    auto readMcBin = [strict](RooWorkspace* ws, int bin) {
         RooDataSet* selectedMC = static_cast<RooDataSet*>(ws->data(Form("mc%d", bin)));
         ws->loadSnapshot(Form("mcFitPars_bin%d", bin));
         McBin m;
@@ -147,12 +147,18 @@ void Closure_methods(TString treename = "ntmix_X3872", TString SYSTEM = "ppRef",
         signalYield->setRange(0.0, 2.0 * selectedMC->sumEntries());
         signalYield->setConstant(false);
         RooArgList yields(*signalYield);
+        if (strict) {
+            auto fit = model->fitTo(*selectedMC, RooFit::Extended(true), RooFit::Save(true), RooFit::PrintLevel(-1));
+            checkFit(fit, "MC closure", bin);
+        }
         RooStats::SPlot sPlot(Form("closureSPlot_bin%d", bin), "", *selectedMC, model, yields);
         const TString signalWeightName = Form("%s_sw", signalYield->GetName());
         m.yield = signalYield->getVal();
         m.yieldError = signalYield->getError();
         for (int entry = 0; entry < selectedMC->numEntries(); ++entry) {
             const RooArgSet* row = selectedMC->get(entry);
+            if (strict && (!row->find(signalWeightName.Data()) || !std::isfinite(row->getRealValue(signalWeightName))))
+                throw std::runtime_error("Invalid MC signal weight");
             m.candidates[entry].signalWeight = selectedMC->weight() * row->getRealValue(signalWeightName);
         }
         return m;

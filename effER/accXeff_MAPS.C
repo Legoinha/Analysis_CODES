@@ -33,12 +33,11 @@
 void accXeff_MAPS(TString treename = "ntmix_X3872",
                   TString SYSTEM = "ppRef",
                   TString DIMENSION = "2D",
-                  TString WEIGHT = "raw")
+                  TString WEIGHT = "raw", bool useInclusiveFit = false)
 {
-    const AccEffSetup setup = GetAccEffSetup(treename, SYSTEM);
+    AccEffSetup setup = GetAccEffSetup(treename, SYSTEM);
     const TString particleLabel = FitParticleLabel(treename);
-    const double ptMin = setup.map.ptBins.front();
-    const double ptMax = setup.map.ptBins.back();
+
     const std::vector<double>& ptBins = setup.map.ptBins;
     const std::vector<double>& yBins = setup.map.yBins;
 
@@ -49,11 +48,12 @@ void accXeff_MAPS(TString treename = "ntmix_X3872",
     gROOT->ForceStyle();
 
     const TString fitMetadataPath = Form(
-        "../fitER/ROOTfiles/%s/fitResults_%s_Bpt_%s.root",
+        useInclusiveFit ? "../fitER/ROOTfiles/%s/nominalFitModel_%s_%s.root" : "../fitER/ROOTfiles/%s/fitResults_%s_Bpt_%s.root",
         SYSTEM.Data(), treename.Data(), SYSTEM.Data());
     std::unique_ptr<TFile> fitMetadataFile(TFile::Open(fitMetadataPath, "READ"));
     const TString mcPath = static_cast<TObjString*>(fitMetadataFile->Get("inputMC"))->GetString();
-    const TString recoSelection = static_cast<TObjString*>(fitMetadataFile->Get("selectionCut"))->GetString();
+    auto* mcCut = fitMetadataFile->Get<TObjString>("mcSelectionCut");
+    const TString recoSelection = (mcCut ? mcCut : fitMetadataFile->Get<TObjString>("selectionCut"))->GetString();
     const TString mcWeight = static_cast<TObjString*>(fitMetadataFile->Get("mcWeight"))->GetString();
     TH1D* analysisVarBins = static_cast<TH1D*>(fitMetadataFile->Get("analysisVarBins"));
     std::vector<double> analysisBins;
@@ -62,10 +62,19 @@ void accXeff_MAPS(TString treename = "ntmix_X3872",
     }
     analysisBins.push_back(analysisVarBins->GetXaxis()->GetBinUpEdge(analysisVarBins->GetNbinsX()));
 
+    if (useInclusiveFit) {
+        auto& edges = setup.map.ptBins;
+        const auto first = std::find(edges.begin(), edges.end(), analysisBins.front());
+        const auto last = std::find(edges.begin(), edges.end(), analysisBins.back());
+        if (first == edges.end() || last == edges.end() || first >= last)
+            throw std::runtime_error("Fit range must match map edges");
+        edges = std::vector<double>(first, last + 1);
+    }
+    const double ptMin = ptBins.front(), ptMax = ptBins.back();
     std::unique_ptr<TFile> input(TFile::Open(mcPath, "READ"));
     TTree* recoTree = static_cast<TTree*>(input->Get(treename));
     // The generator tree ntGen: in the flat MC of the year (GetAccEffSetup).
-    const TString genPath = setup.generatorMC;
+    const TString genPath = useInclusiveFit ? mcPath : setup.generatorMC;
     std::unique_ptr<TFile> genInput(TFile::Open(genPath, "READ"));
     TTree* genTree = static_cast<TTree*>(genInput->Get("ntGen"));
 
