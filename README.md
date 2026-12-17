@@ -56,6 +56,4 @@ The score must exceed the working point in its pT bin. The reference setup cover
 | `effER` | Acceptance times efficiency maps, MC closure and corrected yields |
 | `resultER` | Branching-fraction-weighted X(3872) to ψ(2S) cross-section ratios by production source |
 
-The split uses `Bdr5_mult == 0` and `Bdr5_mult > 0` on DATA candidates only. Both categories use the unpartitioned MC. This assumes the corrections apply across the two local track environments. The displacement requirement is `BLxy * Bmass / Bpt > 0.015` cm. Reported errors are statistical and omit the covariance of nested DATA fits. Review fit quality, closure and systematic variations separately.
-
-A failed fit stops the run. Inspect the category log before changing any model or binning. Completed categories remain available.
+The split uses `Bdr5_mult == 0` and `Bdr5_mult > 0` on DATA candidates only. Both categories use the unpartitioned MC. This assumes the corrections apply across the two local track environments. The displacement requirement is `BLxy * Bmass / Bpt > 0.015` cm.
