@@ -8,6 +8,7 @@
 #include <TTree.h>
 #include <TTreeFormula.h>
 
+#include <cstdlib>
 #include <map>
 #include <memory>
 #include <utility>
@@ -24,6 +25,10 @@
 // ntmix_X3872 ppRef_nonPrompt, ...), always in flatER/weights/.
 inline TString EventWeightsFile(const TString& tree, const TString& system)
 {
+    if (system.BeginsWith("ppRef")) {
+        if (const char* dir = std::getenv("PPREF_WEIGHTS"))
+            return Form("%s/%s_%s_eventWeights.root", dir, tree.Data(), system.Data());
+    }
     return Form("/eos/user/h/hmarques/Analysis_CODES/flatER/weights/%s_%s_eventWeights.root", tree.Data(), system.Data());
 }
 

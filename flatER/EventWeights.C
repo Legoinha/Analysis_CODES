@@ -149,9 +149,12 @@ void EventWeights(TString TREE, TString SYSTEM, TString DATA, TString MC)
     }
 
     // the Glauber table: <Ncoll> of every 1% class, i.e. of every CentBin
-    std::unique_ptr<TFile> fNcoll(TFile::Open(NCOLL_TABLE));
-    TH1* wNcoll = static_cast<TH1*>(fNcoll->Get("hNcoll_cent")->Clone("hWeight_ncoll"));
-    wNcoll->SetDirectory(nullptr);
+    std::unique_ptr<TH1> wNcoll;
+    if (hasCentrality) {
+        std::unique_ptr<TFile> fNcoll(TFile::Open(NCOLL_TABLE));
+        wNcoll.reset(static_cast<TH1*>(fNcoll->Get("hNcoll_cent")->Clone("hWeight_ncoll")));
+        wNcoll->SetDirectory(nullptr);
+    }
 
     // MC: every event, weighted by pThatreweight
     struct McEvent { Int_t cent; Float_t mult; Double_t pthatW; };
@@ -169,13 +172,15 @@ void EventWeights(TString TREE, TString SYSTEM, TString DATA, TString MC)
             mcEvents[i] = e;
             hMCMultFine.Fill(e.mult, e.pthatW);
             sumPThat += e.pthatW;
-            sumPThatNcoll += e.pthatW * wNcoll->GetBinContent(wNcoll->FindFixBin(e.cent));
+            if (hasCentrality) sumPThatNcoll += e.pthatW * wNcoll->GetBinContent(wNcoll->FindFixBin(e.cent));
         }
     }
     // the Ncoll weight averages to 1 over the MC events
-    wNcoll->Scale(sumPThat / sumPThatNcoll);
-    wNcoll->SetTitle(";Centrality (%);<N_{coll}> / <N_{coll}>_{MC}");
-    std::cout << "[EventWeights] <Ncoll> of the MC events " << sumPThatNcoll / sumPThat << " (" << NCOLL_TABLE << ")" << std::endl;
+    if (hasCentrality) {
+        wNcoll->Scale(sumPThat / sumPThatNcoll);
+        wNcoll->SetTitle(";Centrality (%);<N_{coll}> / <N_{coll}>_{MC}");
+        std::cout << "[EventWeights] <Ncoll> of the MC events " << sumPThatNcoll / sumPThat << " (" << NCOLL_TABLE << ")" << std::endl;
+    }
 
     // multiplicity bins: the fine bins merged from low to high until each holds MIN_MC_EFFECTIVE effective MC events
     // ((sum w)^2 / sum w^2); a last bin short of it joins the previous one
