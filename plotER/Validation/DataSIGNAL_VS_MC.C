@@ -149,7 +149,9 @@ void DataSIGNAL_VS_MC(
     TFile* fModel = TFile::Open(modelPath.Data(), "READ");
     const TString dataPath     = static_cast<TObjString*>(fModel->Get("inputData"))->GetString();
     const TString mcPath       = static_cast<TObjString*>(fModel->Get("inputMC"))->GetString();
-    const TString fitSelection = static_cast<TObjString*>(fModel->Get("selectionCut"))->GetString();
+    auto* mcCut = fModel->Get<TObjString>("mcSelectionCut");
+    auto* dataExtra = fModel->Get<TObjString>("dataOnlyCut");
+    const TString fitSelection = (mcCut ? mcCut : fModel->Get<TObjString>("selectionCut"))->GetString();
     const TString fitVariable  = static_cast<TObjString*>(fModel->Get("variableName"))->GetString();
     // the MC weight of the fit: every MC count below uses it (the nonprompt mixture MC the one of its own fit), as the
     // branch mcWeight of the in-memory MC
@@ -272,7 +274,10 @@ void DataSIGNAL_VS_MC(
     // selection: copied once into memory instead of one pass over the whole DATA and MC trees per variable (a PbPb
     // DATA tree holds ~13M candidates).
     gROOT->cd();
-    tData = tData->CopyTree(baseCut);
+    TString dataSelection = baseCut;
+    if (dataExtra && !dataExtra->GetString().IsNull())
+        dataSelection += " && (" + dataExtra->GetString() + ")";
+    tData = tData->CopyTree(dataSelection);
     tMC = tMC->CopyTree(baseCut);
     std::cout << "[validation] Selected candidates: " << tData->GetEntries() << " DATA, " << tMC->GetEntries() << " MC"
               << std::endl;

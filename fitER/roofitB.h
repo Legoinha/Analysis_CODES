@@ -8,7 +8,8 @@ using namespace RooFit;
 using namespace std;
 
 Int_t _count=0;
-RooFitResult *fit(TString system, TString variation, TString pdf, TString tree, TCanvas* c, TCanvas* cMC, TCanvas* cMCWT, RooDataSet* ds, RooDataSet* dsMC, RooRealVar* mass, float binmin, float binmax, RooWorkspace& w, RooWorkspace& wMC, TString which_var, int NBIN){
+RooFitResult *fit(TString system, TString variation, TString pdf, TString tree, TCanvas* c, TCanvas* cMC, TCanvas* cMCWT, RooDataSet* ds, RooDataSet* dsMC, RooRealVar* mass, float binmin, float binmax, RooWorkspace& w, RooWorkspace& wMC, TString which_var, int NBIN, bool strict=false){
+	if (strict && (!ds->numEntries() || dsMC->sumEntries() <= 0)) throw std::runtime_error("Empty fit bin");
 	double init_mean = Bs_MASS;
 	if (tree == "ntKp") init_mean = Bu_MASS;
 	else if (tree == "ntKstar") init_mean = Bd_MASS;
@@ -73,6 +74,7 @@ RooFitResult *fit(TString system, TString variation, TString pdf, TString tree, 
 	else if (tree == "ntmix_PSI2S") mass->setRange("signal", init_mean - 0.03, init_mean + 0.03);
 
 	RooFitResult* fitResultMC = modelMC->fitTo(*dsRT, Save(), Extended(), Range("signal"), AsymptoticError(true), EvalBackend("cpu"));
+	if (strict) checkFit(fitResultMC, "MC", _count);
 	RooAddPdf* sigRT = sig;
 	if (tree == "ntKstar") {
 		mean.setConstant();
@@ -229,6 +231,7 @@ RooFitResult *fit(TString system, TString variation, TString pdf, TString tree, 
 
 	TString fitRange = (pdf == "mass_range") ? "m_rangeB" : "all";
 	RooFitResult* fitResult = model->fitTo(*ds, Save(), Extended(kTRUE), Range(fitRange), EvalBackend("cpu"));
+	if (strict) checkFit(fitResult, "DATA", _count);
 	fitResult->Print("v");
 	w.import(*model);
 

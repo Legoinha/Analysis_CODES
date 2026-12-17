@@ -29,11 +29,12 @@ int use_profile_likelihood = 1;
 // MCWEIGHT: the MC weight, pThatreweight or pThatreweight times an event weight (pThatXncoll, pThatXmult) read from the
 // weights file of TREE and SYSTEM (flatER/EventWeight.h); recorded in the metadata (mcWeight), from where validation and
 // Acc x Eff take it.
-void roofitB(TString TREE, int FULL, TString INPUTDATA, TString INPUTMC, TString VAR, TString CUT, TString SYSTEM, std::vector<double> VAR_BINS, TString MCWEIGHT){
+void roofitB(TString TREE, int FULL, TString INPUTDATA, TString INPUTMC, TString VAR, TString CUT, TString SYSTEM, std::vector<double> VAR_BINS, TString MCWEIGHT,
+             TString dataOnlyCut="", bool strict=false, bool variations=true, bool profile=true){
 
 	// model variations (systematicFILES/, read by resultER) only for the binned fits of the analysis systems: never for the
 	// inclusive fit (validation model) nor for <system>_nonPrompt (B-enriched yields, read only by the non-prompt fraction)
-	const bool doSyst = syst_study==1 && FULL==0 && !SYSTEM.EndsWith("_nonPrompt");
+	const bool doSyst = variations && syst_study==1 && FULL==0 && !SYSTEM.EndsWith("_nonPrompt");
 
 	//Setup the working area
 	TString RESULT_BASE = Form("results/%s", SYSTEM.Data());
@@ -62,7 +63,8 @@ void roofitB(TString TREE, int FULL, TString INPUTDATA, TString INPUTMC, TString
 	//cout << endl << endl;
 	// PRINT WHAT IS ABOUT TO HAPPEN //
 
-	TString SELcuts = Form("%s",CUT.Data());
+	TString SELcuts = CUT;
+	if (!dataOnlyCut.IsNull()) SELcuts = "(" + CUT + ") && (" + dataOnlyCut + ")";
 	cout << "SELECTION cuts = "<< SELcuts << endl;
 	cout << endl << endl;
 
@@ -98,7 +100,7 @@ void roofitB(TString TREE, int FULL, TString INPUTDATA, TString INPUTMC, TString
 	if (TREE == "ntmix_PSI2S" || TREE == "ntmix_X3872") dataTree = "ntmix";
 	vector<TString>   ANA_vars = {"Bpt", "By", "CentBin", "nChargedTracks"};
 	read_samples(*ws, ANA_vars, INPUTDATA.Data(), dataTree.Data(), "data", SYSTEM.Data(), SELcuts);
-	read_samples(*ws, ANA_vars, INPUTMC.Data()  , TREE.Data(), "mc", SYSTEM.Data(), SELcuts, MCWEIGHT);
+	read_samples(*ws, ANA_vars, INPUTMC.Data()  , TREE.Data(), "mc", SYSTEM.Data(), CUT, MCWEIGHT);
 	RooDataSet* data = (RooDataSet*) ws->data("data");
 	RooDataSet* mc   = (RooDataSet*) ws->data("mc");
 	//DATA and MC SAMPLES
@@ -173,7 +175,7 @@ void roofitB(TString TREE, int FULL, TString INPUTDATA, TString INPUTMC, TString
 		////////// FITFITFITFITFITFITFITFITFITFITFITFIT //////////
 
 		cout << "Starting the fiting function for " << TREE.Data() << " " << VAR.Data() << " ["<< _varBINS[i] << ", " << _varBINS[i+1] << "]" << endl;
-		RooFitResult* f_results = fit(SYSTEM, "", "", TREE, c, cMC, cMCWT, ith_DATA_bin, ith_MC_bin, mass, _varBINS[i], _varBINS[i+1], *ws, *wsMC, VAR.Data(), fitMassBins);
+		RooFitResult* f_results = fit(SYSTEM, "", "", TREE, c, cMC, cMCWT, ith_DATA_bin, ith_MC_bin, mass, _varBINS[i], _varBINS[i+1], *ws, *wsMC, VAR.Data(), fitMassBins, strict);
 		ws->saveSnapshot(Form("nominalPars_bin%d", _count), f_results->floatParsFinal(), true);
 
 		////////// FITFITFITFITFITFITFITFITFITFITFITFIT //////////
@@ -243,7 +245,7 @@ void roofitB(TString TREE, int FULL, TString INPUTDATA, TString INPUTMC, TString
 		if(TREE == "ntmix_X3872" && !SYSTEM.Contains("nonPrompt")){		//SIGNIFICANCE
 			FitSignificanceResult signif = GetFitSignificanceForPlot(
 				ws, _count, mass, ith_DATA_bin, f_results,
-				use_profile_likelihood == 1, use_profile_likelihood == 1,
+				profile && use_profile_likelihood == 1, profile && use_profile_likelihood == 1,
 				TREE, VAR, _varBINS[i], _varBINS[i+1], OUTPLOTF, SYSTEM);
 			TPad* fitPad = (TPad*)c->GetPrimitive("p1");
 			if (fitPad) fitPad->cd();
@@ -280,7 +282,7 @@ void roofitB(TString TREE, int FULL, TString INPUTDATA, TString INPUTMC, TString
 			//BACKGROUND MODEL SYSTEMATIC STUDY
 			for(int j=0; j < static_cast<int>(background.size()); j++)
 			{
-				RooFitResult* f_back = fit(SYSTEM, "background", background[j].code.c_str(), TREE, c, cMC, cMCWT, ith_DATA_bin, ith_MC_bin, mass, _varBINS[i], _varBINS[i+1], *ws, *wsMC, VAR, fitMassBins);
+				RooFitResult* f_back = fit(SYSTEM, "background", background[j].code.c_str(), TREE, c, cMC, cMCWT, ith_DATA_bin, ith_MC_bin, mass, _varBINS[i], _varBINS[i+1], *ws, *wsMC, VAR, fitMassBins, strict);
 				RooRealVar* chi2_data_norm_back = ws->var(Form("chi2_data_norm%d_%s", _count, background[j].code.c_str()));
 				RooRealVar* fitYield_back = static_cast<RooRealVar*>(f_back->floatParsFinal().at(f_back->floatParsFinal().index(Form("nsig%d_%s",_count,background[j].code.c_str()))));
 				chi2_vec_back[j][i] = (chi2_data_norm_back ? chi2_data_norm_back->getVal() : -1.0);
@@ -310,7 +312,7 @@ void roofitB(TString TREE, int FULL, TString INPUTDATA, TString INPUTMC, TString
 			//SIGNAL MODEL SYSTEMATIC STUDY
 			for(int j=0; j< static_cast<int>(signal.size()); j++)
 			{
-				RooFitResult* f_signal = fit(SYSTEM, "signal", signal[j].code.c_str(), TREE, c, cMC, cMCWT, ith_DATA_bin, ith_MC_bin, mass, _varBINS[i], _varBINS[i+1], *ws, *wsMC, VAR, fitMassBins);
+				RooFitResult* f_signal = fit(SYSTEM, "signal", signal[j].code.c_str(), TREE, c, cMC, cMCWT, ith_DATA_bin, ith_MC_bin, mass, _varBINS[i], _varBINS[i+1], *ws, *wsMC, VAR, fitMassBins, strict);
 				RooRealVar* chi2_data_norm_sig = ws->var(Form("chi2_data_norm%d_%s", _count, signal[j].code.c_str()));
 				RooRealVar* fitYield_signal = static_cast<RooRealVar*>(f_signal->floatParsFinal().at(f_signal->floatParsFinal().index(Form("nsig%d_%s",_count,signal[j].code.c_str()))));
 					chi2_vec_sig[j][i] = (chi2_data_norm_sig ? chi2_data_norm_sig->getVal() : -1.0);
@@ -364,7 +366,9 @@ void roofitB(TString TREE, int FULL, TString INPUTDATA, TString INPUTMC, TString
 	ws->RecursiveRemove(mc);
 	ws->Write("ws_nominal");
 	hPt->Write();
-	WriteFitMetadata(nominalModelOut, TREE, VAR, SYSTEM, CUT, _varBINS, minhisto, maxhisto, fitMassBins);
+	WriteFitMetadata(nominalModelOut, TREE, VAR, SYSTEM, SELcuts, _varBINS, minhisto, maxhisto, fitMassBins);
+	TObjString(CUT).Write("mcSelectionCut");
+	TObjString(dataOnlyCut).Write("dataOnlyCut");
 	TObjString inputMCStr(INPUTMC);
 	inputMCStr.Write("inputMC");
 	TObjString inputDataStr(INPUTDATA);

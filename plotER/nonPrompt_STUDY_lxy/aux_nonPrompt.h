@@ -109,7 +109,8 @@ inline NonPromptSetup NonPromptSetupFor(TString systemNAME)
 		throw std::runtime_error("Missing inclusive fit metadata");
 	}
 	TObjString* selectionCut = nullptr;
-	inclusiveFit->GetObject("selectionCut", selectionCut);
+	inclusiveFit->GetObject("mcSelectionCut", selectionCut);
+	if (!selectionCut) inclusiveFit->GetObject("selectionCut", selectionCut);
 	if (!selectionCut) { // these warnings must stay for smothness of future calls
 		::Warning("NonPromptSetupFor",
 		          "Run the inclusive psi(2S) fit again; selectionCut is missing from: %s",

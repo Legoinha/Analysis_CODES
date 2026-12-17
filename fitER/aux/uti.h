@@ -76,6 +76,24 @@
 
 using namespace std;
 
+inline void checkFit(const RooFitResult* result, const char* sample, int bin)
+{
+    if (!result) throw std::runtime_error("Missing fit result");
+    cout << sample << " bin " << bin << " status " << result->status()
+         << " covQual " << result->covQual() << " EDM " << result->edm() << endl;
+    bool failed = result->status() != 0 || result->covQual() != 3 ||
+                  !std::isfinite(result->edm()) || !std::isfinite(result->minNll());
+    for (auto* par : result->floatParsFinal()) {
+        const auto* v = static_cast<const RooRealVar*>(par);
+        if (!std::isfinite(v->getVal()) || !std::isfinite(v->getError()) || v->getError() <= 0)
+            failed = true;
+    }
+    if (failed) {
+        result->Print("v");
+        throw std::runtime_error("Fit failed");
+    }
+}
+
 
 
 
