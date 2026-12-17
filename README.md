@@ -59,11 +59,3 @@ The score must exceed the working point in its pT bin. The reference setup cover
 The split uses `Bdr5_mult == 0` and `Bdr5_mult > 0` on DATA candidates only. Both categories use the unpartitioned MC. This assumes the corrections apply across the two local track environments. The displacement requirement is `BLxy * Bmass / Bpt > 0.015` cm. Reported errors are statistical and omit the covariance of nested DATA fits. Review fit quality, closure and systematic variations separately.
 
 A failed fit stops the run. Inspect the category log before changing any model or binning. Completed categories remain available.
-
-## Collaboration
-
-- Start a short topic branch from an up-to-date `ppref`. Open a small pull request targeting **ppref** and request review from the other analyst.
-- Keep the existing functional directories and command-line conventions. Use English for code, documentation and reviews. Keep local paths, manifests, data, logs and plots out of Git.
-- Check the original PbPb invocation when editing shared code. Include the pp command and a numerical comparison in the review.
-- Propose shared improvements separately from a topic branch based on **main**. Bring over only the relevant changes. Agree on the scope and obtain review before merging. Never push directly to main or force-push a shared branch.
-- Review updates from main in a separate pull request into ppref. Keep pp-specific settings and outputs on ppref.
