@@ -7,7 +7,7 @@ bin, the Punzi working point. `optimalCUT_X_punzi.C` finds the working point. It
 
 | tree | signal | cases | score | record tag |
 |---|---|---|---|---|
-| `ntmix` | prompt X(3872) → J/ψ ρ; ψ(2S) through the `<case>_psi2s` twin | `EXPERT_CASES`: `PbPb2326_10pt_y24_5chi2P_Q015`, `ppRef_10pt_y24_5chi2P_Q015`; also in `CASES`, run by name: `PbPb1826_15pt_y24_10chi2P_Q015` (merged flat files) | the experts, `ML_selection/experts/` | `<expert>_bce`, `cwola_<expert>_bce` |
+| `ntmix` | prompt X(3872) → J/ψ ρ; ψ(2S) through the `<case>_psi2s` twin | `CASES`: PbPb 2023-2026 (inclusive, 0-20%, 20-80%, pT 10-20, pT 20-50) and ppRef (X(3872) only) | `ML_selection/` ([README](ML_selection/README.md)) | `<method>_<set>`, `cwola_<method>_<set>` |
 | `ntKp`, `ntphi`, `ntKstar` | B+ → J/ψ K+, Bs → J/ψ φ, B0 → J/ψ K*0 | PbPb23-26 (the DATA of the year with the PbPb23 MC), `ntKp/ppRef` (its own MC) | an external XGBoost | `xgb_external` |
 
 ## Layout
@@ -16,19 +16,18 @@ bin, the Punzi working point. `optimalCUT_X_punzi.C` finds the working point. It
 selectionER/
 ├── optimalCUT_X_punzi.C               Punzi working point of a case, on scored samples given by path
 ├── optimalCUT/<tree>/<year>/<tag>/    its outputs; punzi_summary.root is the record
-├── scored_samples/ntmix/<case>/       the scored samples written by the experts
+├── scored_samples/ntmix/<case>/       the scored samples written by ML_selection/methods/ML_common/ml_apply.py
 ├── correlations/                      correlation_dataMC.py and its matrices, <tree>/<year>/
 └── ML_selection/
     ├── settings.py                    every setting, the only file to edit by hand
-    ├── experts/                       NN, XGB and QSVM: tune, train, combine, score (experts/README.md)
-    ├── results/                       the experts' outputs, results/<strategy>/<case>/<target>/<expert>/, and logs/
-    ├── merged_flat/ntmix/             merge_ntmix.py and the merged flat files of settings.X_MERGES
-    └── methods/ML_common/             ml_samples.py, ml_fom.py, ml_settings.h (generated)
+    ├── scripts/, methods/            skims, scans, trainings, CWoLa, scoring (ML_selection/README.md)
+    ├── feature_study/, cwola/         their outputs
+    └── merged_flat/ntmix/             merge_ntmix.py and the merged flat files of settings.X_MERGES
 ```
 
 ## Settings and shared code
 
-`ML_selection/settings.py` holds, per tree:
+`ML_selection/settings.py` holds, for the tree `ntmix`:
 - `INPUTS`: the input keys, each with its tree in the flat file, the KIND that names the scored files, and a label;
 - `MASS`: peak, Punzi window and sidebands, training sidebands, DATA range and sculpting regions.
 
@@ -39,7 +38,7 @@ It holds, per case, `CASES[tree][year]`:
 - any per-tree setting the case sets for itself (as the `_psi2s` twins do).
 
 It also holds the merged samples (`X_MERGES`), `MC_WEIGHT_BRANCH` (`pThatreweight`), `K_FOLDS`, the Punzi constants
-(`PUNZI_A`, `PUNZI_B`, `PUNZI_MIN_BACKGROUND`) and the "Experts" block. A new case is one more entry of `CASES`.
+(`PUNZI_A`, `PUNZI_B`, `PUNZI_MIN_BACKGROUND`) and the training settings. A new case is one more entry of `CASES`.
 
 The pT bins of a case only set where the working point changes. The bins of the fits are defined in fitER
 (`fit_inputs.sh`, `fit_bins`), and the Acc × Eff maps keep the scan bins on their edges (`effER/aux/uti.h`,
@@ -50,7 +49,7 @@ The pT bins of a case only set where the working point changes. The bins of the 
   - `case("<tree>/<year>")`: the settings of a case, with its inputs (tree, kind, label, file per input key);
   - `read_branches()`: reads one tree of an EOS file, through XRootD when `ML_USE_XROOTD=1`, with retries;
   - `cut_mask()`: a ROOT cut string evaluated with NumPy in double precision;
-  - `DERIVED`: inputs computed from flat branches when reading (`BtrkMaxDxy`, the larger |dxy| of the two tracks);
+  - `DERIVED`: inputs computed from flat branches when reading (`BtktkdR`, the ΔR of the dipion and the J/ψ; `BmuPtimb`, the pT imbalance of the muons);
   - `write_cpp_settings()`: writes `ml_settings.h`.
 - `ml_fom.py`:
   - `window_background()`: the Punzi-window background from the sideband DATA;
@@ -58,14 +57,13 @@ The pT bins of a case only set where the working point changes. The bins of the 
   - `sculpting()`: the background efficiency versus mass, with a fitted line and R_gap.
 - `ml_settings.h`: the C++ copy of every case (input trees, peak, Punzi window and sidebands, pT bins) and of
   `MC_WEIGHT_BRANCH` and the Punzi constants, which `optimalCUT_X_punzi.C` includes. Edit `settings.py`, never the
-  header. `python -m experts.score` refreshes it. By hand, in the LCG view:
+  header. `make_skims.py` refreshes it. By hand, in the LCG view:
   `cd ML_selection/methods/ML_common && python3 -c "import ml_samples; ml_samples.write_cpp_settings()"`.
 
 ## Merged flat files (`ML_selection/merged_flat/ntmix/merge_ntmix.py`)
 
 The `ntmix` cases read merged flat files. Run `python3 merge_ntmix.py <sample> > merge_<sample>.log` from
 `merged_flat/ntmix/` in the LCG view, with `<sample>` one of `X_MERGES`:
-- `PbPb1826`: PbPb 2018 + 2023-2026, 15-50 GeV;
 - `PbPb2326`: PbPb 2023-2026, 10-50 GeV;
 - `ppRef`: ppRef 2024, 10-50 GeV.
 
@@ -73,31 +71,24 @@ For every input key, the script joins the candidate tree of every year of the sa
 DATA also inside the `ntmix` data range, 3.60-4.00 GeV) and the extra cuts of the year. It keeps the branches every
 year has and adds `DATAyear` (DATA) or `MCsample` (the index of the MC sample). The MC is merged by luminosity at
 generator level: each MC sample's `pThatreweight` is scaled so that its generated candidates in `gen_fiducial` sum to
-L_year / ΣL. The PbPb18 inputs are the legacy Run 2 flat files with `EvtNo` added (events counted in file order),
-which the folds need.
+L_year / ΣL.
 
 ## The chain
 
 X(3872) and ψ(2S) (`ntmix`):
 1. Make the merged flat files (`merge_ntmix.py`, above).
-2. Run the experts: `python -m experts.submit` for tune, then train, then combine, from `ML_selection/`
-   (`experts/README.md`).
-3. Score: `python -m experts.score` (or its batch stage) writes
-   `scored_samples/ntmix/<case>/flat_ntmix_<case>_<tag>_scored_<KIND>.root` (`<case>_psi2s` for the ψ(2S) target).
-   It then runs `optimalCUT_X_punzi.C` on the scored DATA and signal MC with the case's pre-cut, which writes
-   `optimalCUT/ntmix/<case>/<tag>/punzi_summary.root`. This holds for both strategies: the `cwola` records also take
-   their working point from the signal-MC efficiency against the sideband DATA; the DATA-only optimum of a `cwola` run
-   is `z_scan_maximum` in its `metrics.json`.
+2. Make the skims, run the scans and trainings (`ML_selection/README.md`).
+3. Score the flat files with the chosen training (`ml_apply.py`), which writes
+   `scored_samples/ntmix/<case>/flat_ntmix_<case>_<tag>_scored_<KIND>.root` (`<case>_psi2s` for the ψ(2S) target). Then run
+   `optimalCUT_X_punzi.C` on the scored DATA and signal MC with the case's pre-cut: it writes
+   `optimalCUT/ntmix/<case>/<tag>/punzi_summary.root`.
 4. Fit: `fitER/fit_inputs.sh` (`read_record`, sourced by `fitER/doRoofit.sh` and `fitER/combinedANA/doCombinedRoofit.sh`)
    maps each tree and system to its record. A new record needs a line there.
 
 B mesons (`ntKp`, `ntphi`, `ntKstar`): the scored samples come from an external XGBoost, outside this framework.
-They are flat trees with the branch `Prediction`, the trees of `INPUTS`, and `pThatreweight` in the MC.
-`optimalCUT_X_punzi.C` reads them by path with the tag `xgb_external`:
-
-```bash
-root -l -b -q 'optimalCUT_X_punzi.C("ntKp/PbPb23", "<scored DATA>", "<scored MC>", "<pre-cut>", "xgb_external")'   # from selectionER/
-```
+They are flat trees with the branch `Prediction` and `pThatreweight` in the MC. Their records exist, made by
+`optimalCUT_X_punzi.C` with the tag `xgb_external`; `settings.py` has no B-meson case now, so a new B-meson scan needs a
+branch with those cases (they are in commit 5d31a56).
 
 `read_record` takes `optimalCUT/<tree>/<system>/xgb_external/punzi_summary.root` for the three B-meson trees. Their
 pre-cut is 7.5 < pT < 50 GeV, |y| < 2.4, Bχ²Prob > 0.05, with the scan bins 7.5, 12.5, 17.5, 22.5, 50 GeV.
@@ -120,11 +111,11 @@ each pT bin:
 
   | | window | Punzi sidebands |
   |---|---|---|
-  | X(3872) | ±10 MeV | 25-50 MeV, both sides |
-  | ψ(2S) | ±7.5 MeV | 25-50 MeV, both sides |
-  | B+ | ±40 MeV | 100-200 MeV, high side only (partially reconstructed decays below the peak) |
-  | Bs | ±25 MeV | 100-200 MeV, both sides |
-  | B0 | ±40 MeV | 100-200 MeV, both sides |
+  | X(3872) | ±10 MeV | 25-75 MeV, both sides |
+  | ψ(2S) | ±7.5 MeV | 25-75 MeV, both sides |
+  | B+ (existing records) | ±40 MeV | 100-200 MeV, high side only (partially reconstructed decays below the peak) |
+  | Bs (existing records) | ±25 MeV | 100-200 MeV, both sides |
+  | B0 (existing records) | ±40 MeV | 100-200 MeV, both sides |
 
 - **Threshold grid.** The scan uses 0.01 steps over 0.01-0.99. While the maximum sits at the top of a level, it
   continues with 0.001 steps over 0.990-0.999 and then 0.0001 steps over 0.9990-0.9999. The working-point
@@ -154,10 +145,10 @@ MC_PSI2S_NONPROMPT) keep these swaps valid.
 
 ## Correlations (`correlations/correlation_dataMC.py`)
 
-The script draws the weighted correlation matrices of the feature-strategy expert inputs (`EXPERT_FEATURES`) and Bmass of an `ntmix`
-case, for the DATA of the training sidebands and for the pThat-weighted signal MC, both after the case's pre-cut,
-into `correlations/<tree>/<year>/`. In the LCG view: `python3 correlation_dataMC.py` (every case of `EXPERT_CASES` and
-its `_psi2s` twin) or `python3 correlation_dataMC.py ntmix/<case>`.
+The script draws the weighted correlation matrices of every input of `FEATURE_SETS` and Bmass of an `ntmix` case, for the DATA
+of the training sidebands and for the pThat-weighted signal MC, both after the case's pre-cut, into
+`correlations/<tree>/<year>/`. In the LCG view: `python3 correlation_dataMC.py` (every case) or
+`python3 correlation_dataMC.py ntmix/<case>`.
 
 ## A tmux that survives the logout
 

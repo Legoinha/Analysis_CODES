@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Correlation matrices of the feature-strategy expert inputs (ML_selection/settings.py EXPERT_FEATURES) and Bmass in the training
+"""Correlation matrices of every ML input (ML_selection/settings.py FEATURE_SETS) and Bmass in the training
 populations of an ntmix case, read from its flat files after its pre-cut: DATA in the training sidebands
 (background), and the signal MC weighted with pThatreweight (signal). Informative only.
 
-Usage, in the LCG view:  python3 correlation_dataMC.py                      every case of EXPERT_CASES and its _psi2s twin
+Usage, in the LCG view:  python3 correlation_dataMC.py                      every case
                          python3 correlation_dataMC.py ntmix/ppRef_10pt_y24_5chi2P_Q015_psi2s
 Output: <tree>/<year>/corr_<tree>_<year>_data_sidebands.pdf and corr_<tree>_<year>_mc_signal.pdf
 """
@@ -48,7 +48,7 @@ def draw(arrays, weights, variables, title, path, label):
 
 def main(name):
     c = ml_samples.case(name)
-    variables = settings.EXPERT_FEATURES["feature"] + ["Bmass"]
+    variables = c["universe"] + ["Bmass"]
     cut_names = [n for n in ml_samples.CUT_NAMES.findall(c["pre_cut"]) if n not in ml_samples.CUT_FUNCTIONS]
     label = f"{c['tree']} {c['year']}"
     out = HERE / c["tree"] / c["year"]
@@ -70,5 +70,5 @@ def main(name):
 
 
 if __name__ == "__main__":
-    for name in sys.argv[1:] or [f"ntmix/{case}{suffix}" for case in settings.EXPERT_CASES for suffix in ("", "_psi2s")]:
+    for name in sys.argv[1:] or ml_samples.CASES:
         main(name)

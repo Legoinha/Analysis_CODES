@@ -228,7 +228,7 @@ void plot_dataMC(TString TREE ="ntmix_X3872", TString systemNAME = "ppRef", TStr
     TString sideband = "(Bmass > 5.55)";
     if(TREE == "ntmix_X3872"){ sideband = "(((Bmass > 3.95) & (Bmass < 4.00)) || ((Bmass > 3.75) & (Bmass < 3.80)))";}
 
-    // the selection: B mesons the pre-cut of their ML cases (selectionER/ML_selection/settings.py B_PRE_CUT), X(3872)
+    // the selection: B mesons the pre-cut of their Punzi records (selectionER/optimalCUT/<tree>/<year>/xgb_external), X(3872)
     // pT 15-50 GeV, |y| < 2.4, Q < 0.15, Bchi2Prob > 0.01
     TString ANYsel = "((Bpt > 7.5) && (Bpt < 50)) && (abs(By) < 2.4) && (Bchi2Prob > 0.05)";
     if (TREE == "ntmix_X3872") ANYsel = "((Bpt > 15) && (Bpt < 50)) && (abs(By) < 2.4) && (BQvalue < 0.15) && (Bchi2Prob > 0.01)";

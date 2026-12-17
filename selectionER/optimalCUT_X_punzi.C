@@ -29,7 +29,7 @@
 #include "../fitER/aux/uti.h"   // FitParticleLabel: the particle label of the fits
 
 // Punzi optimization of the classifier threshold of one case ("<tree>/<year>": ntmix/PbPb2326_10pt_y24_5chi2P_Q015,
-// ntKp/PbPb23, ...) on the scored samples given by path, wherever they are (the framework's scored_samples/ or
+// ...) on the scored samples given by path, wherever they are (the framework's scored_samples/ or
 // scored outside it): the DATA, the signal MC, and their pre-cut (the selection before the classifier).
 // The trees, Punzi window and sidebands and pT bins are those of the case in ML_selection/settings.py (ml_settings.h); the
 // score branch is Prediction, the MC weight MC_WEIGHT_BRANCH; the thresholds follow the adaptive grid (LEVELS, ZOOMS).
@@ -38,7 +38,7 @@
 // (FOM + sigma >= FOM_max - sigma_max; sigma: the weighted binomial uncertainty of the MC efficiency and the Poisson one of
 // the sideband count): the loosest cut statistically compatible with the best one. Its selection is the one of the record.
 //
-// Outputs go to optimalCUT/<tree>/<year>/<tag>/ (tag: the classifier, e.g. xgb_bce, cwola_nn_bce, xgb_external):
+// Outputs go to optimalCUT/<tree>/<year>/<tag>/ (tag: the classifier, e.g. xgb_set0plus, cwola_nn_set0):
 //   punzi_scan_<bin>.pdf   FOM versus 1 - threshold (log axis, every scanned threshold) with its uncertainty, the band of
 //                          the maximum and the working point
 //   punzi_summary.tex      table of the optimal thresholds
@@ -47,7 +47,7 @@
 //                          record the fits read (fitER/fit_inputs.sh, read_record)
 //
 // to run, from selectionER/:
-//   root -l -b -q 'optimalCUT_X_punzi.C("ntKp/PbPb23", "<DATA file>", "<MC file>", "<pre-cut>", "xgb_external")'
+//   root -l -b -q 'optimalCUT_X_punzi.C("ntmix/PbPb2326_10pt_y24_5chi2P_Q015", "<DATA file>", "<MC file>", "<pre-cut>", "xgb_set0plus")'
 
 static const TString SCORE_BRANCH = "Prediction";
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Merged ntmix flat files of the merged samples of settings.X_MERGES (PbPb1826: Run 2 + Run 3; PbPb2326: Run 3; ppRef;
+"""Merged ntmix flat files of the merged samples of settings.X_MERGES (PbPb2326: PbPb 2023-2026; ppRef;
 see their comments in settings.py): per input role, the candidate tree of every year after the cut of the sample (DATA
 inside the data_range of ntmix) and the extra cuts of the year (all rows, DATA rows); the branches every year has, with
 DATAyear or MCsample (the index of the MC sample in mc_lumi). The MC by luminosity at generator level: each MC sample's
